@@ -3,20 +3,34 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP_NAME="BunnySVN"
+VERSION="1.0.0"
 BUILD_DIR="$ROOT_DIR/build"
 APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
 CONTENTS_DIR="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
+DMG_PATH="$BUILD_DIR/$APP_NAME-$VERSION.dmg"
+DMG_STAGING="$BUILD_DIR/dmg-staging"
 
-echo "Building $APP_NAME (release)..."
+echo "Building $APP_NAME $VERSION (release)..."
 cd "$ROOT_DIR"
-TMPDIR="${TMPDIR:-/tmp}" \
-CLANG_MODULE_CACHE_PATH="/tmp/clang-module-cache" \
-SWIFT_MODULE_CACHE_PATH="/tmp/swift-module-cache" \
-swift build -c release --disable-sandbox
 
-BIN_PATH="$ROOT_DIR/.build/release/$APP_NAME"
+# Try Universal Binary (Apple Silicon + Intel) first; fall back to host arch if needed
+if TMPDIR="${TMPDIR:-/tmp}" \
+   CLANG_MODULE_CACHE_PATH="/tmp/clang-module-cache" \
+   SWIFT_MODULE_CACHE_PATH="/tmp/swift-module-cache" \
+   swift build -c release --arch arm64 --arch x86_64 --disable-sandbox 2>/dev/null; then
+  BIN_PATH="$ROOT_DIR/.build/apple/Products/Release/$APP_NAME"
+  echo "Built Universal Binary (arm64 + x86_64)"
+else
+  TMPDIR="${TMPDIR:-/tmp}" \
+  CLANG_MODULE_CACHE_PATH="/tmp/clang-module-cache" \
+  SWIFT_MODULE_CACHE_PATH="/tmp/swift-module-cache" \
+  swift build -c release --disable-sandbox
+  BIN_PATH="$ROOT_DIR/.build/release/$APP_NAME"
+  echo "Built native architecture binary"
+fi
+
 if [[ ! -f "$BIN_PATH" ]]; then
   echo "Error: compiled binary not found at $BIN_PATH" >&2
   exit 1
@@ -32,7 +46,7 @@ if [[ -f "$ROOT_DIR/Resources/AppIcon.icns" ]]; then
   cp "$ROOT_DIR/Resources/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
 fi
 
-cat > "$CONTENTS_DIR/Info.plist" << 'EOF'
+cat > "$CONTENTS_DIR/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -54,7 +68,7 @@ cat > "$CONTENTS_DIR/Info.plist" << 'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>${VERSION}</string>
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
@@ -67,11 +81,43 @@ cat > "$CONTENTS_DIR/Info.plist" << 'EOF'
 </plist>
 EOF
 
-# Ad-hoc sign so macOS Gatekeeper / local launch runs smoothly
+# Ad-hoc sign so macOS local launch runs smoothly
 codesign --force --deep --sign - "$APP_BUNDLE" 2>/dev/null || true
 
-echo "Done! App bundle created at:"
-echo "  $APP_BUNDLE"
+# Build compressed .dmg installer
+echo "Creating DMG installer..."
+rm -rf "$DMG_STAGING" "$DMG_PATH"
+mkdir -p "$DMG_STAGING"
+cp -R "$APP_BUNDLE" "$DMG_STAGING/"
+ln -s /Applications "$DMG_STAGING/Applications"
+
+cat > "$DMG_STAGING/安装与更新说明.txt" << 'EOF'
+BunnySVN 安装与更新说明
+========================
+
+1. 安装 / 更新：
+   将 BunnySVN.app 直接拖入右侧的 Applications 文件夹。
+   如果之前安装过，弹窗提示时选择「替换」即可（已添加的仓库与钥匙串密码会自动保留）。
+
+2. 首次打开若提示「无法验证开发者」或「已损坏」：
+   打开「终端」执行以下命令解除系统下载隔离属性后重试：
+   xattr -cr /Applications/BunnySVN.app
+
+3. 依赖说明：
+   需要本机已安装 svn 命令行工具。如未安装，可在终端运行：
+   brew install subversion
+EOF
+
+hdiutil create \
+  -volname "$APP_NAME" \
+  -srcfolder "$DMG_STAGING" \
+  -ov \
+  -format UDZO \
+  "$DMG_PATH" >/dev/null
+
+rm -rf "$DMG_STAGING"
+
 echo ""
-echo "Run with:"
-echo "  open \"$APP_BUNDLE\""
+echo "Done!"
+echo "  App: $APP_BUNDLE"
+echo "  DMG: $DMG_PATH"
