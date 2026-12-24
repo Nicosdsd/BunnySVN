@@ -16,6 +16,7 @@ EXT_CONTENTS="$EXT_BUNDLE/Contents"
 EXT_MACOS="$EXT_CONTENTS/MacOS"
 EXT_RESOURCES="$EXT_CONTENTS/Resources"
 DMG_PATH="$BUILD_DIR/$APP_NAME-$VERSION.dmg"
+ZIP_PATH="$BUILD_DIR/$APP_NAME.app.zip"
 DMG_STAGING="$BUILD_DIR/dmg-staging"
 
 echo "Building $APP_NAME $VERSION (release)..."
@@ -194,6 +195,11 @@ EOF
 codesign --force --sign - --entitlements "$EXT_ENTITLEMENTS" "$EXT_BUNDLE"
 codesign --force --sign - "$APP_BUNDLE"
 
+# Build zip archive for one-line installer
+echo "Creating ZIP archive..."
+rm -f "$ZIP_PATH"
+ditto -c -k --keepParent "$APP_BUNDLE" "$ZIP_PATH"
+
 # Build compressed .dmg installer
 echo "Creating DMG installer..."
 rm -rf "$DMG_STAGING" "$DMG_PATH"
@@ -234,4 +240,5 @@ rm -rf "$DMG_STAGING"
 echo ""
 echo "Done!"
 echo "  App: $APP_BUNDLE"
+echo "  ZIP: $ZIP_PATH"
 echo "  DMG: $DMG_PATH"
