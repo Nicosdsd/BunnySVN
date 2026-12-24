@@ -207,25 +207,62 @@ mkdir -p "$DMG_STAGING"
 cp -R "$APP_BUNDLE" "$DMG_STAGING/"
 ln -s /Applications "$DMG_STAGING/Applications"
 
+cat > "$DMG_STAGING/点我一键安装.command" << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SRC_APP="$SCRIPT_DIR/BunnySVN.app"
+DEST_APP="/Applications/BunnySVN.app"
+
+echo "🐰 正在安装 / 更新 BunnySVN 到 /Applications..."
+osascript -e 'tell application "BunnySVN" to quit' >/dev/null 2>&1 || true
+sleep 0.5
+
+if [[ -w "/Applications" ]]; then
+  rm -rf "$DEST_APP"
+  ditto "$SRC_APP" "$DEST_APP"
+else
+  echo "🔐 请输入本机开机密码以写入 /Applications："
+  sudo rm -rf "$DEST_APP"
+  sudo ditto "$SRC_APP" "$DEST_APP"
+fi
+
+# 启用访达（Finder）一级右键菜单扩展
+EXT_PATH="$DEST_APP/Contents/PlugIns/BunnySVNFinderSync.appex"
+if [[ -d "$EXT_PATH" ]]; then
+  echo "🔌 正在启用访达（Finder）一级右键菜单..."
+  pluginkit -a "$EXT_PATH" >/dev/null 2>&1 || true
+  pluginkit -e use -i com.bunnylab.BunnySVN.FinderSync >/dev/null 2>&1 || true
+fi
+
+if ! command -v svn >/dev/null 2>&1 && [[ ! -x "/opt/homebrew/bin/svn" ]] && [[ ! -x "/usr/local/bin/svn" ]] && [[ ! -x "$HOME/.local/bin/svn" ]]; then
+  echo ""
+  echo "⚠️  未检测到 svn 命令行工具，请运行以下命令安装："
+  echo "    brew install subversion"
+fi
+
+echo ""
+echo "✅ BunnySVN 安装完成！正在启动..."
+open "$DEST_APP"
+EOF
+chmod +x "$DMG_STAGING/点我一键安装.command"
+
 cat > "$DMG_STAGING/安装与更新说明.txt" << 'EOF'
 BunnySVN 安装与更新说明
 ========================
 
-1. 安装 / 更新：
-   将 BunnySVN.app 直接拖入右侧的 Applications 文件夹。
-   如果之前安装过，弹窗提示时选择「替换」即可（已添加的仓库与钥匙串密码会自动保留）。
+方式一（推荐）：
+  右键点击「点我一键安装.command」→ 选择「打开」→ 弹窗中点「打开」
+  会自动安装/覆盖更新到 Applications、启用 Finder 右键菜单并启动。
 
-2. 启用访达（Finder）一级右键菜单：
-   首次打开 BunnySVN 后，点右上角「设置」→「一键启用」；
-   或前往「系统设置 → 通用 → 登录项与扩展 → 访达」勾选「BunnySVN Finder 扩展」。
+方式二（手动拖放）：
+  将 BunnySVN.app 拖入 Applications（覆盖更新点「替换」）。
+  若首次打开提示无法验证开发者，前往「系统设置 → 隐私与安全性」底部点「仍要打开」。
 
-3. 首次打开若提示「无法验证开发者」或「已损坏」：
-   打开「终端」执行以下命令解除系统下载隔离属性后重试：
-   xattr -cr /Applications/BunnySVN.app
-
-4. 依赖说明：
-   需要本机已安装 svn 命令行工具。如未安装，可在终端运行：
-   brew install subversion
+依赖说明：
+  需要本机已安装 svn 命令行工具。如未安装，可在终端运行：
+  brew install subversion
 EOF
 
 hdiutil create \
