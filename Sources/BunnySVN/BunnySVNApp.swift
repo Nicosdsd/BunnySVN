@@ -12,6 +12,9 @@ struct BunnySVNApp: App {
         WindowGroup("BunnySVN") {
             MainContentView(store: store)
                 .frame(minWidth: 920, minHeight: 600)
+                .onAppear {
+                    appDelegate.attach(store: store)
+                }
         }
         .windowToolbarStyle(.unified)
         .commands {
@@ -63,10 +66,29 @@ struct BunnySVNApp: App {
     }
 }
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var servicesProvider: FinderServicesProvider?
+    private weak var store: AppStore?
+
+    func attach(store: AppStore) {
+        guard self.store == nil else { return }
+        self.store = store
+        let provider = FinderServicesProvider(store: store)
+        self.servicesProvider = provider
+        NSApp.servicesProvider = provider
+        NSUpdateDynamicServices()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        let paths = urls.map(\.path)
+        guard !paths.isEmpty else { return }
+        Task { await store?.handleFinderOpen(paths: paths) }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -176,6 +198,21 @@ struct MainContentView: View {
         }
         .sheet(isPresented: $store.showSettingsSheet) {
             SettingsSheet(store: store)
+        }
+        .alert("确认还原更改", isPresented: Binding(
+            get: { store.pendingFinderRevertPaths != nil },
+            set: { if !$0 { store.pendingFinderRevertPaths = nil } }
+        )) {
+            Button("还原（未纳入版本的文件将移至废纸篓）", role: .destructive) {
+                if let paths = store.pendingFinderRevertPaths {
+                    store.pendingFinderRevertPaths = nil
+                    Task { await store.revertFiles(paths) }
+                }
+            }
+            Button("取消", role: .cancel) { store.pendingFinderRevertPaths = nil }
+        } message: {
+            let count = store.pendingFinderRevertPaths?.count ?? 0
+            Text("确定要还原从 Finder 选中的 \(count) 项更改吗？")
         }
         .alert("需要升级 SVN 工作副本格式", isPresented: Binding(
             get: { store.pendingUpgradePath != nil },

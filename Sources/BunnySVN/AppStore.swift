@@ -79,6 +79,7 @@ final class AppStore {
     var toastMessage: String?
     var pendingAuthRequest: PendingAuthRequest?
     var pendingUpgradePath: String?
+    var pendingFinderRevertPaths: [String]?
 
     var svnPath: String
     var svnVersion: String = "检测中..."
@@ -840,5 +841,140 @@ final class AppStore {
 
     func openInFinder(path: String) {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+    }
+
+    // MARK: - Finder Right-Click Services
+
+    private func ensureRepositoryForFinder(path: String) async -> (repo: RepositoryBookmark, relativePath: String?)? {
+        var isDir: ObjCBool = false
+        let exists = FileManager.default.fileExists(atPath: path, isDirectory: &isDir)
+        guard exists else {
+            errorMessage = "路径不存在：\(path)"
+            return nil
+        }
+
+        let probeDir = isDir.boolValue ? path : (path as NSString).deletingLastPathComponent
+        do {
+            let info = try await client.info(at: probeDir)
+            let rawRoot = info.workingCopyRoot.isEmpty ? probeDir : info.workingCopyRoot
+            let wcRoot = (rawRoot as NSString).standardizingPath
+
+            let bookmark: RepositoryBookmark
+            if let existing = bookmarks.first(where: { $0.path == wcRoot }) {
+                bookmark = existing
+            } else {
+                let created = RepositoryBookmark(path: wcRoot)
+                bookmarks.append(created)
+                repoInfos[created.id] = info
+                saveBookmarks()
+                bookmark = created
+            }
+
+            selectedBookmarkID = bookmark.id
+            await refreshActiveRepository()
+
+            let standardized = (path as NSString).standardizingPath
+            if standardized == wcRoot {
+                return (bookmark, nil)
+            }
+            let prefix = wcRoot.hasSuffix("/") ? wcRoot : wcRoot + "/"
+            if standardized.hasPrefix(prefix) {
+                return (bookmark, String(standardized.dropFirst(prefix.count)))
+            }
+            return (bookmark, nil)
+        } catch let err as SVNError where err.isUpgradeRequired {
+            pendingUpgradePath = probeDir
+            return nil
+        } catch {
+            errorMessage = "所选路径不在有效的 SVN 工作副本内：\n\(path)"
+            return nil
+        }
+    }
+
+    private func relativePaths(for fullPaths: [String], under wcRoot: String) -> [String] {
+        let prefix = wcRoot.hasSuffix("/") ? wcRoot : wcRoot + "/"
+        return fullPaths.compactMap { raw in
+            let std = (raw as NSString).standardizingPath
+            if std == wcRoot { return "." }
+            if std.hasPrefix(prefix) {
+                return String(std.dropFirst(prefix.count))
+            }
+            return nil
+        }
+    }
+
+    func handleFinderOpen(paths: [String]) async {
+        guard let first = paths.first,
+              let resolved = await ensureRepositoryForFinder(path: first) else { return }
+        activeTab = .changes
+        if let rel = resolved.relativePath {
+            if statusItems.contains(where: { $0.path == rel }) {
+                await loadDiff(for: rel)
+            } else {
+                fileSearchQuery = (rel as NSString).lastPathComponent
+            }
+        }
+    }
+
+    func handleFinderUpdate(paths: [String]) async {
+        guard let first = paths.first,
+              await ensureRepositoryForFinder(path: first) != nil else { return }
+        await updateActiveRepository()
+    }
+
+    func handleFinderCommit(paths: [String]) async {
+        guard let first = paths.first,
+              let resolved = await ensureRepositoryForFinder(path: first) else { return }
+        activeTab = .changes
+        let rels = relativePaths(for: paths, under: resolved.repo.path)
+        if rels.contains(".") {
+            selectAllFiltered()
+        } else {
+            let matching = statusItems.filter { item in
+                rels.contains { rel in
+                    item.path == rel || item.path.hasPrefix(rel + "/")
+                }
+            }
+            if !matching.isEmpty {
+                checkedPaths = Set(matching.map(\.path))
+                await loadDiff(for: matching[0].path)
+            } else {
+                showToast("所选路径当前没有未提交的变更")
+            }
+        }
+    }
+
+    func handleFinderRevert(paths: [String]) async {
+        guard let first = paths.first,
+              let resolved = await ensureRepositoryForFinder(path: first) else { return }
+        activeTab = .changes
+        let rels = relativePaths(for: paths, under: resolved.repo.path)
+        let matching: [String]
+        if rels.contains(".") {
+            matching = statusItems.map(\.path)
+        } else {
+            matching = statusItems.filter { item in
+                rels.contains { rel in
+                    item.path == rel || item.path.hasPrefix(rel + "/")
+                }
+            }.map(\.path)
+        }
+        if matching.isEmpty {
+            showToast("所选路径没有可还原的修改")
+        } else {
+            pendingFinderRevertPaths = matching
+        }
+    }
+
+    func handleFinderLog(paths: [String]) async {
+        guard let first = paths.first,
+              let resolved = await ensureRepositoryForFinder(path: first) else { return }
+        activeTab = .history
+        if let rel = resolved.relativePath {
+            logSearchQuery = (rel as NSString).lastPathComponent
+        } else {
+            logSearchQuery = ""
+        }
+        await refreshLogs(promptAuthOnFailure: true)
     }
 }
