@@ -1,0 +1,436 @@
+import AppKit
+import SVNCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+@main
+struct BunnySVNApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
+    @State private var store = AppStore()
+
+    var body: some Scene {
+        WindowGroup("BunnySVN") {
+            MainContentView(store: store)
+                .frame(minWidth: 920, minHeight: 600)
+        }
+        .windowToolbarStyle(.unified)
+        .commands {
+            CommandGroup(after: .newItem) {
+                Button("添加本地仓库...") {
+                    pickAndAddRepository(store: store)
+                }
+                .keyboardShortcut("o", modifiers: [.command])
+
+                Button("Checkout 远程仓库...") {
+                    store.showCheckoutSheet = true
+                }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+            }
+
+            CommandMenu("SVN") {
+                Button("刷新当前仓库") {
+                    Task { await store.refreshActiveRepository() }
+                }
+                .keyboardShortcut("r", modifiers: .command)
+
+                Button("Update 当前仓库") {
+                    Task { await store.updateActiveRepository() }
+                }
+                .keyboardShortcut("u", modifiers: .command)
+
+                Button("Update 全部仓库") {
+                    Task { await store.updateAllRepositories() }
+                }
+                .keyboardShortcut("u", modifiers: [.command, .shift])
+
+                Button("Cleanup 当前仓库") {
+                    Task { await store.cleanupActiveRepository() }
+                }
+
+                Button("切换分支...") {
+                    store.showSwitchBranchSheet = true
+                }
+                .keyboardShortcut("b", modifiers: .command)
+
+                Divider()
+
+                Button("变更") { store.activeTab = .changes }
+                    .keyboardShortcut("1", modifiers: .command)
+                Button("历史") { store.activeTab = .history }
+                    .keyboardShortcut("2", modifiers: .command)
+            }
+        }
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        true
+    }
+}
+
+struct MainContentView: View {
+    @Bindable var store: AppStore
+    @State private var isDropTargeted = false
+
+    var body: some View {
+        NavigationSplitView {
+            sidebarView
+                .navigationSplitViewColumnWidth(min: 195, ideal: 225, max: 280)
+        } detail: {
+            detailContainer
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .navigation) {
+                if let info = store.activeRepoInfo {
+                    Button {
+                        store.showSwitchBranchSheet = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.triangle.branch")
+                                .foregroundStyle(Color.accentColor)
+                            Text(info.branchDisplayName)
+                                .font(.system(size: 12, weight: .medium))
+                            Text("r\(info.revision)")
+                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 4))
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .buttonStyle(.borderless)
+                    .help("点击切换分支 (⌘B)")
+                }
+            }
+
+            ToolbarItem(placement: .principal) {
+                if store.selectedBookmark != nil {
+                    Picker("", selection: $store.activeTab) {
+                        ForEach(WorkspaceTab.allCases) { tab in
+                            Label(tab.rawValue, systemImage: tab.systemImage).tag(tab)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 180)
+                }
+            }
+
+            ToolbarItemGroup(placement: .primaryAction) {
+                if let repo = store.selectedBookmark {
+                    Button {
+                        Task { await store.updateActiveRepository() }
+                    } label: {
+                        Label("Update", systemImage: "arrow.down.circle")
+                    }
+                    .help("更新当前仓库 (⌘U)")
+                    .disabled(store.isBusy)
+
+                    Button {
+                        Task { await store.cleanupActiveRepository() }
+                    } label: {
+                        Label("Cleanup", systemImage: "wrench")
+                    }
+                    .help("执行 svn cleanup")
+                    .disabled(store.isBusy)
+
+                    Button {
+                        Task { await store.refreshActiveRepository() }
+                    } label: {
+                        Label("刷新", systemImage: "arrow.clockwise")
+                    }
+                    .help("刷新当前仓库 (⌘R)")
+                    .disabled(store.isBusy)
+
+                    Button {
+                        store.openInFinder(path: repo.path)
+                    } label: {
+                        Label("Finder", systemImage: "folder")
+                    }
+                    .help("在 Finder 中打开")
+                }
+
+                Button {
+                    store.showSettingsSheet = true
+                } label: {
+                    Label("设置", systemImage: "gearshape")
+                }
+                .help("设置")
+            }
+        }
+        .sheet(item: $store.pendingAuthRequest) { request in
+            AuthSheet(request: request, store: store)
+        }
+        .sheet(isPresented: $store.showSwitchBranchSheet) {
+            SwitchBranchSheet(store: store)
+        }
+        .sheet(isPresented: $store.showCheckoutSheet) {
+            CheckoutSheet(store: store)
+        }
+        .sheet(isPresented: $store.showSettingsSheet) {
+            SettingsSheet(store: store)
+        }
+        .alert("需要升级 SVN 工作副本格式", isPresented: Binding(
+            get: { store.pendingUpgradePath != nil },
+            set: { if !$0 { store.pendingUpgradePath = nil } }
+        )) {
+            Button("立即升级并添加") {
+                if let path = store.pendingUpgradePath {
+                    Task { await store.upgradeAndAddRepository(at: path) }
+                }
+            }
+            Button("取消", role: .cancel) { store.pendingUpgradePath = nil }
+        } message: {
+            Text("目录 \(store.pendingUpgradePath ?? "") 是旧版 SVN（1.7）格式的工作副本，需执行一次 svn upgrade（纯本地元数据升级，不会改动代码文件）才能被新版 svn 1.15 读取。")
+        }
+        .alert("操作失败", isPresented: Binding(
+            get: { store.errorMessage != nil },
+            set: { if !$0 { store.errorMessage = nil } }
+        )) {
+            Button("确定", role: .cancel) { store.errorMessage = nil }
+        } message: {
+            Text(store.errorMessage ?? "")
+        }
+    }
+
+    private var sidebarView: some View {
+        VStack(spacing: 0) {
+            List(selection: Binding(
+                get: { store.selectedBookmarkID },
+                set: { newId in
+                    if let newId { store.selectRepository(newId) }
+                }
+            )) {
+                Section("SVN 仓库 (\(store.bookmarks.count))") {
+                    ForEach(store.bookmarks) { repo in
+                        HStack(spacing: 8) {
+                            Image(systemName: "folder.fill")
+                                .foregroundStyle(Color.accentColor)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(repo.name)
+                                    .font(.system(size: 13, weight: .medium))
+                                    .lineLimit(1)
+                                if let info = store.repoInfos[repo.id] {
+                                    Text("r\(info.revision) · \(info.branchDisplayName)")
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            Spacer()
+                            let count = store.changeCounts[repo.id] ?? 0
+                            if count > 0 {
+                                Text("\(count)")
+                                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.orange.opacity(0.2), in: Capsule())
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                        .tag(repo.id)
+                        .contextMenu {
+                            Button("Update") {
+                                store.selectRepository(repo.id)
+                                Task { await store.updateActiveRepository() }
+                            }
+                            Button("在 Finder 中显示") {
+                                store.openInFinder(path: repo.path)
+                            }
+                            Divider()
+                            Button("从列表移除", role: .destructive) {
+                                store.removeRepository(repo.id)
+                            }
+                        }
+                    }
+                }
+            }
+            .listStyle(.sidebar)
+            .overlay {
+                if isDropTargeted {
+                    RoundedRectangle(cornerRadius: 8)
+                        .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [6]))
+                        .background(Color.accentColor.opacity(0.08))
+                        .padding(6)
+                }
+            }
+            .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+                for provider in providers {
+                    _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                        guard let url else { return }
+                        Task { @MainActor in
+                            await store.addRepository(at: url.path)
+                        }
+                    }
+                }
+                return true
+            }
+
+            Divider()
+
+            HStack(spacing: 8) {
+                Button {
+                    pickAndAddRepository(store: store)
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .buttonStyle(.borderless)
+                .help("添加本地 SVN 仓库 (⌘O)")
+
+                Button {
+                    store.showCheckoutSheet = true
+                } label: {
+                    Image(systemName: "square.and.arrow.down")
+                }
+                .buttonStyle(.borderless)
+                .help("Checkout 远程仓库 (⌘⇧N)")
+
+                Spacer()
+
+                if store.bookmarks.count > 1 {
+                    Button {
+                        Task { await store.updateAllRepositories() }
+                    } label: {
+                        Label("全部更新", systemImage: "arrow.down.circle")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(store.isBusy)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+        }
+    }
+
+    private var detailContainer: some View {
+        ZStack(alignment: .bottom) {
+            VStack(spacing: 0) {
+                if !store.switchedSubtrees.isEmpty, let info = store.activeRepoInfo {
+                    HStack(spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Text("检测到子目录分支与根目录不一致：\(store.switchedSubtrees.joined(separator: ", "))")
+                            .font(.system(size: 12, weight: .medium))
+                        Spacer()
+                        Button("一键同步到 \(info.branchDisplayName)") {
+                            Task { await store.syncSwitchedSubtrees() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.orange)
+                        .controlSize(.small)
+                        .disabled(store.isBusy)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(Color.orange.opacity(0.12))
+                    Divider()
+                }
+
+                if store.selectedBookmark == nil {
+                    welcomeEmptyState
+                } else {
+                    switch store.activeTab {
+                    case .changes:
+                        ChangesView(store: store)
+                    case .history:
+                        HistoryView(store: store)
+                    }
+                }
+            }
+
+            if store.isBusy {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(store.busyMessage)
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(.ultraThinMaterial, in: Capsule())
+                .shadow(radius: 4)
+                .padding(.bottom, 14)
+            } else if let toast = store.toastMessage {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    Text(toast)
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(.ultraThinMaterial, in: Capsule())
+                .shadow(radius: 4)
+                .padding(.bottom, 14)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: store.toastMessage)
+        .animation(.easeInOut(duration: 0.2), value: store.isBusy)
+    }
+
+    private var welcomeEmptyState: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "arrow.triangle.branch")
+                .font(.system(size: 44))
+                .foregroundStyle(Color.accentColor)
+
+            Text("BunnySVN")
+                .font(.title2.bold())
+
+            Text("轻量原生 macOS SVN 客户端 · 多仓库管理 · 变更提交 · 双模式 Diff · 历史记录")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+
+            HStack(spacing: 12) {
+                Button {
+                    pickAndAddRepository(store: store)
+                } label: {
+                    Label("添加本地仓库", systemImage: "folder.badge.plus")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+
+                Button {
+                    store.showCheckoutSheet = true
+                } label: {
+                    Label("Checkout", systemImage: "square.and.arrow.down")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+            }
+
+            Text("也可直接将 SVN 文件夹拖入左侧边栏")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+@MainActor
+private func pickAndAddRepository(store: AppStore) {
+    let panel = NSOpenPanel()
+    panel.canChooseFiles = false
+    panel.canChooseDirectories = true
+    panel.allowsMultipleSelection = true
+    panel.message = "选择一个或多个本地 SVN 工作副本目录"
+    if panel.runModal() == .OK {
+        let urls = panel.urls
+        Task {
+            for url in urls {
+                await store.addRepository(at: url.path)
+            }
+        }
+    }
+}
