@@ -977,4 +977,40 @@ final class AppStore {
         }
         await refreshLogs(promptAuthOnFailure: true)
     }
+
+    func handleFinderSwitch(paths: [String]) async {
+        guard let first = paths.first,
+              await ensureRepositoryForFinder(path: first) != nil else { return }
+        showSwitchBranchSheet = true
+    }
+
+    func handleFinderCleanup(paths: [String]) async {
+        guard let first = paths.first,
+              await ensureRepositoryForFinder(path: first) != nil else { return }
+        await cleanupActiveRepository()
+    }
+
+    func handleActionURL(_ url: URL) async {
+        guard url.scheme == "bunnysvn",
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
+        let items = components.queryItems ?? []
+        let cmd = items.first(where: { $0.name == "cmd" })?.value ?? "open"
+        let paths = items.filter { $0.name == "path" }.compactMap(\.value)
+        guard !paths.isEmpty else { return }
+
+        NSApp.activate(ignoringOtherApps: true)
+        if let window = NSApp.windows.first(where: { $0.canBecomeMain }) {
+            window.makeKeyAndOrderFront(nil)
+        }
+
+        switch cmd {
+        case "update": await handleFinderUpdate(paths: paths)
+        case "commit": await handleFinderCommit(paths: paths)
+        case "revert": await handleFinderRevert(paths: paths)
+        case "log": await handleFinderLog(paths: paths)
+        case "switch": await handleFinderSwitch(paths: paths)
+        case "cleanup": await handleFinderCleanup(paths: paths)
+        default: await handleFinderOpen(paths: paths)
+        }
+    }
 }

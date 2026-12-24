@@ -70,6 +70,7 @@ struct BunnySVNApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var servicesProvider: FinderServicesProvider?
     private weak var store: AppStore?
+    private var pendingURLs: [URL] = []
 
     func attach(store: AppStore) {
         guard self.store == nil else { return }
@@ -78,6 +79,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.servicesProvider = provider
         NSApp.servicesProvider = provider
         NSUpdateDynamicServices()
+
+        if !pendingURLs.isEmpty {
+            let queued = pendingURLs
+            pendingURLs.removeAll()
+            handleIncomingURLs(queued)
+        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -86,9 +93,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        let paths = urls.map(\.path)
-        guard !paths.isEmpty else { return }
-        Task { await store?.handleFinderOpen(paths: paths) }
+        guard !urls.isEmpty else { return }
+        if store == nil {
+            pendingURLs.append(contentsOf: urls)
+            return
+        }
+        handleIncomingURLs(urls)
+    }
+
+    private func handleIncomingURLs(_ urls: [URL]) {
+        guard let store else { return }
+        for url in urls {
+            if url.scheme == "bunnysvn" {
+                Task { await store.handleActionURL(url) }
+            } else if url.isFileURL {
+                Task { await store.handleFinderOpen(paths: [url.path]) }
+            }
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
