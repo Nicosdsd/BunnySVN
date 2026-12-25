@@ -127,17 +127,17 @@ struct ChangesView: View {
     @ViewBuilder
     private func fileContextMenu(for item: SVNStatusItem) -> some View {
         if item.effectiveStatus == .unversioned {
-            Button("加入版本控制 (svn add)") {
+            Button(store.activeKind == .git ? "暂存此文件 (git add)" : "加入版本控制 (svn add)") {
                 Task { await store.addFiles([item.path]) }
             }
-            Button("忽略此文件 (svn:ignore)") {
+            Button(store.activeKind == .git ? "添加到 .gitignore" : "忽略此文件 (svn:ignore)") {
                 Task { await store.ignoreItem(item) }
             }
             Divider()
         }
 
         if item.effectiveStatus == .conflicted {
-            Menu("解决冲突 (svn resolve)") {
+            Menu("解决冲突") {
                 ForEach(SVNConflictResolution.allCases, id: \.self) { option in
                     Button(option.displayName) {
                         Task { await store.resolveConflicts(paths: [item.path], accept: option) }
@@ -193,7 +193,12 @@ struct ChangesView: View {
                     store.checkedPaths.contains($0.path) && $0.effectiveStatus == .unversioned
                 }.count
 
-                if unversionedChecked > 0 {
+                if store.activeKind == .git {
+                    Toggle("提交后自动 Push", isOn: $store.autoPushAfterGitCommit)
+                        .toggleStyle(.checkbox)
+                        .controlSize(.small)
+                        .font(.caption)
+                } else if unversionedChecked > 0 {
                     Text("提交时将自动 add \(unversionedChecked) 个新文件")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -208,7 +213,8 @@ struct ChangesView: View {
                 Button {
                     Task { await store.commitSelected() }
                 } label: {
-                    Label("提交 (\(checkedCount))", systemImage: "checkmark.circle.fill")
+                    let actionTitle = (store.activeKind == .git && store.autoPushAfterGitCommit) ? "提交并 Push" : "提交"
+                    Label("\(actionTitle) (\(checkedCount))", systemImage: "checkmark.circle.fill")
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(checkedCount == 0 || store.commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.isBusy)

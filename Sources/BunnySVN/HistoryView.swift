@@ -5,8 +5,8 @@ struct HistoryView: View {
     @Bindable var store: AppStore
 
     private var selectedLog: SVNLogEntry? {
-        guard let rev = store.focusedLogRevision else { return nil }
-        return store.logEntries.first { $0.revision == rev }
+        guard let id = store.focusedLogID else { return nil }
+        return store.logEntries.first { $0.id == id }
     }
 
     var body: some View {
@@ -20,7 +20,7 @@ struct HistoryView: View {
                         .frame(minHeight: 145, idealHeight: 210, maxHeight: 320)
 
                     DiffViewer(
-                        title: store.focusedLogChangedPath.map { "r\(entry.revision) · \($0)" } ?? "r\(entry.revision) 完整变更",
+                        title: store.focusedLogChangedPath.map { "\(entry.shortID) · \($0)" } ?? "\(entry.shortID) 完整变更",
                         diff: store.historyDiff,
                         isLoading: store.isLoadingHistoryDiff,
                         mode: $store.diffViewMode
@@ -39,6 +39,8 @@ struct HistoryView: View {
         .onAppear {
             if store.logEntries.isEmpty && !store.isLoadingLogs {
                 Task { await store.refreshLogs(promptAuthOnFailure: true) }
+            } else if let id = store.focusedLogID, store.historyDiff.lines.isEmpty && !store.isLoadingHistoryDiff {
+                Task { await store.loadHistoryDiff(commitID: id, relativePath: store.focusedLogChangedPath) }
             }
         }
     }
@@ -96,16 +98,16 @@ struct HistoryView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(selection: Binding(
-                    get: { store.focusedLogRevision },
-                    set: { newRev in
-                        if let newRev {
-                            Task { await store.loadHistoryDiff(revision: newRev, relativePath: nil) }
+                    get: { store.focusedLogID },
+                    set: { newID in
+                        if let newID {
+                            Task { await store.loadHistoryDiff(commitID: newID, relativePath: nil) }
                         }
                     }
                 )) {
                     ForEach(store.filteredLogEntries) { entry in
                         LogEntryRow(entry: entry)
-                            .tag(entry.revision)
+                            .tag(entry.id)
                     }
 
                     if store.logEntries.count >= store.logLimit {
@@ -129,7 +131,7 @@ struct HistoryView: View {
     private func commitDetailPanel(_ entry: SVNLogEntry) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
-                Text("r\(entry.revision)")
+                Text(entry.shortID)
                     .font(.system(size: 13, weight: .bold, design: .monospaced))
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
@@ -162,7 +164,7 @@ struct HistoryView: View {
                 Spacer()
                 if store.focusedLogChangedPath != nil {
                     Button("查看整次提交 Diff") {
-                        Task { await store.loadHistoryDiff(revision: entry.revision, relativePath: nil) }
+                        Task { await store.loadHistoryDiff(commitID: entry.id, relativePath: nil) }
                     }
                     .buttonStyle(.borderless)
                     .font(.caption)
@@ -171,7 +173,7 @@ struct HistoryView: View {
 
             List(entry.changedPaths) { changed in
                 Button {
-                    Task { await store.loadHistoryDiff(revision: entry.revision, relativePath: changed.path) }
+                    Task { await store.loadHistoryDiff(commitID: entry.id, relativePath: changed.path) }
                 } label: {
                     HStack(spacing: 8) {
                         StatusBadge(action: changed.action)
@@ -203,7 +205,7 @@ private struct LogEntryRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                Text("r\(entry.revision)")
+                Text(entry.shortID)
                     .font(.system(size: 11, weight: .bold, design: .monospaced))
                     .foregroundStyle(Color.accentColor)
                 Text(entry.author)

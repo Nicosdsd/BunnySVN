@@ -93,6 +93,15 @@ public enum DiffParser {
             }
 
             if raw.hasPrefix("Index: ") ||
+                raw.hasPrefix("diff --git ") ||
+                raw.hasPrefix("index ") ||
+                raw.hasPrefix("new file mode ") ||
+                raw.hasPrefix("deleted file mode ") ||
+                raw.hasPrefix("old mode ") ||
+                raw.hasPrefix("new mode ") ||
+                raw.hasPrefix("rename from ") ||
+                raw.hasPrefix("rename to ") ||
+                raw.hasPrefix("similarity index ") ||
                 raw.hasPrefix("===================================================================") ||
                 raw.hasPrefix("--- ") ||
                 raw.hasPrefix("+++ ") ||

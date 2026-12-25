@@ -28,13 +28,13 @@ class FinderSync: FIFinderSync {
         let submenu = NSMenu(title: "BunnySVN")
 
         let actions: [(String, Selector, String)] = [
-            ("SVN Update (更新)", #selector(actionUpdate(_:)), "arrow.down.circle"),
-            ("SVN Commit (提交)...", #selector(actionCommit(_:)), "checkmark.circle"),
-            ("SVN 查看变更", #selector(actionChanges(_:)), "doc.text.magnifyingglass"),
-            ("SVN Revert (还原)...", #selector(actionRevert(_:)), "arrow.uturn.backward"),
-            ("SVN 查看日志", #selector(actionLog(_:)), "clock.arrow.circlepath"),
-            ("SVN 切换分支...", #selector(actionSwitch(_:)), "arrow.triangle.branch"),
-            ("SVN Cleanup", #selector(actionCleanup(_:)), "wrench")
+            ("Update / Pull (更新)", #selector(actionUpdate(_:)), "arrow.down.circle"),
+            ("Commit (提交)...", #selector(actionCommit(_:)), "checkmark.circle"),
+            ("查看变更", #selector(actionChanges(_:)), "doc.text.magnifyingglass"),
+            ("Revert (还原)...", #selector(actionRevert(_:)), "arrow.uturn.backward"),
+            ("查看日志", #selector(actionLog(_:)), "clock.arrow.circlepath"),
+            ("切换分支...", #selector(actionSwitch(_:)), "arrow.triangle.branch"),
+            ("Cleanup / Push", #selector(actionCleanup(_:)), "arrow.up.circle")
         ]
 
         for (index, entry) in actions.enumerated() {

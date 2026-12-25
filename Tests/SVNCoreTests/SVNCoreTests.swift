@@ -184,3 +184,68 @@ import Testing
     #expect(parsedRevDiff.additions == 2)
     #expect(parsedRevDiff.deletions == 1)
 }
+
+@Test func testRealGitWorkflowIntegration() async throws {
+    guard let gitPath = GitClient.detectGitExecutable() else {
+        return
+    }
+    let client = GitClient(gitPath: gitPath)
+    let ver = try await client.version()
+    #expect(!ver.isEmpty)
+
+    let tmpDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("BunnySVNGitTest-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+    _ = try await client.run(["init", "-b", "main"], in: tmpDir.path)
+    _ = try await client.run(["config", "user.name", "TestBunny"], in: tmpDir.path)
+    _ = try await client.run(["config", "user.email", "test@bunnylab.dev"], in: tmpDir.path)
+
+    // Create file with Chinese filename
+    let fileURL = tmpDir.appendingPathComponent("测试.txt")
+    try "第一行\n第二行\n".write(to: fileURL, atomically: true, encoding: .utf8)
+
+    let status1 = try await client.status(at: tmpDir.path)
+    #expect(status1.count == 1)
+    #expect(status1[0].path == "测试.txt")
+    #expect(status1[0].effectiveStatus == .unversioned)
+
+    // Commit #1 with Chinese message
+    _ = try await client.commit(paths: ["测试.txt"], message: "#100 初始化提交", at: tmpDir.path)
+    let statusAfter1 = try await client.status(at: tmpDir.path)
+    #expect(statusAfter1.isEmpty)
+
+    // Modify & diff
+    try "第一行\n第二行修改\n第三行新增\n".write(to: fileURL, atomically: true, encoding: .utf8)
+    let rawDiff = try await client.diff(at: tmpDir.path, filePath: "测试.txt")
+    let parsedDiff = DiffParser.parse(rawDiff)
+    #expect(parsedDiff.additions == 2)
+    #expect(parsedDiff.deletions == 1)
+
+    // Commit #2 & log
+    _ = try await client.commit(paths: ["测试.txt"], message: "fix: 更新内容", at: tmpDir.path)
+    let info = try await client.info(at: tmpDir.path)
+    #expect(info.kind == .git)
+    #expect(info.branchDisplayName == "main")
+    #expect(!info.commitHash.isEmpty)
+
+    let logs = try await client.log(at: tmpDir.path, limit: 10)
+    #expect(logs.count == 2)
+    #expect(logs[0].titleLine == "fix: 更新内容")
+    #expect(logs[0].changedPaths.count == 1)
+
+    let commitDiff = try await client.diffCommit(at: tmpDir.path, commitID: logs[0].commitID)
+    let parsedCommitDiff = DiffParser.parse(commitDiff)
+    #expect(parsedCommitDiff.additions == 2)
+    #expect(parsedCommitDiff.deletions == 1)
+
+    // Create & switch branch
+    _ = try await client.createBranch(name: "dev", at: tmpDir.path)
+    let branches = try await client.listBranches(at: tmpDir.path)
+    #expect(branches.contains("main"))
+    #expect(branches.contains("dev"))
+    _ = try await client.switchBranch(to: "main", at: tmpDir.path)
+    let infoBack = try await client.info(at: tmpDir.path)
+    #expect(infoBack.branchDisplayName == "main")
+}

@@ -49,3 +49,24 @@ struct StatusBadge: View {
             )
     }
 }
+
+struct VCSKindBadge: View {
+    let kind: VCSKind
+
+    private var color: Color {
+        kind == .git ? .orange : .blue
+    }
+
+    var body: some View {
+        Text(kind.badgeTitle)
+            .font(.system(size: 9, weight: .bold, design: .monospaced))
+            .foregroundStyle(color)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 1.5)
+            .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 3.5))
+            .overlay(
+                RoundedRectangle(cornerRadius: 3.5)
+                    .strokeBorder(color.opacity(0.3), lineWidth: 0.5)
+            )
+    }
+}

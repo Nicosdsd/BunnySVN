@@ -19,36 +19,43 @@ struct BunnySVNApp: App {
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(after: .newItem) {
-                Button("添加本地仓库...") {
+                Button("添加本地仓库 (SVN / Git)...") {
                     pickAndAddRepository(store: store)
                 }
                 .keyboardShortcut("o", modifiers: [.command])
 
-                Button("Checkout 远程仓库...") {
+                Button("Checkout / Clone 远程仓库...") {
                     store.showCheckoutSheet = true
                 }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
             }
 
-            CommandMenu("SVN") {
+            CommandMenu("仓库操作") {
                 Button("刷新当前仓库") {
                     Task { await store.refreshActiveRepository() }
                 }
                 .keyboardShortcut("r", modifiers: .command)
 
-                Button("Update 当前仓库") {
+                Button(store.activeKind == .git ? "Pull 当前仓库" : "Update 当前仓库") {
                     Task { await store.updateActiveRepository() }
                 }
                 .keyboardShortcut("u", modifiers: .command)
 
-                Button("Update 全部仓库") {
+                if store.activeKind == .git {
+                    Button("Push 当前仓库") {
+                        Task { await store.pushActiveRepository() }
+                    }
+                    .keyboardShortcut("p", modifiers: [.command, .shift])
+                } else {
+                    Button("Cleanup 当前仓库") {
+                        Task { await store.cleanupActiveRepository() }
+                    }
+                }
+
+                Button("全部更新 (Update / Pull All)") {
                     Task { await store.updateAllRepositories() }
                 }
                 .keyboardShortcut("u", modifiers: [.command, .shift])
-
-                Button("Cleanup 当前仓库") {
-                    Task { await store.cleanupActiveRepository() }
-                }
 
                 Button("切换分支...") {
                     store.showSwitchBranchSheet = true
@@ -124,7 +131,7 @@ struct MainContentView: View {
     var body: some View {
         NavigationSplitView {
             sidebarView
-                .navigationSplitViewColumnWidth(min: 195, ideal: 225, max: 280)
+                .navigationSplitViewColumnWidth(min: 205, ideal: 235, max: 295)
         } detail: {
             detailContainer
         }
@@ -136,14 +143,19 @@ struct MainContentView: View {
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "arrow.triangle.branch")
-                                .foregroundStyle(Color.accentColor)
+                                .foregroundStyle(info.kind == .git ? .orange : Color.accentColor)
                             Text(info.branchDisplayName)
                                 .font(.system(size: 12, weight: .medium))
-                            Text("r\(info.revision)")
+                            Text(info.revisionDisplay)
                                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 2)
                                 .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 4))
+                            if info.kind == .git && (info.aheadCount > 0 || info.behindCount > 0) {
+                                Text("\(info.aheadCount > 0 ? "↑\(info.aheadCount)" : "")\(info.behindCount > 0 ? " ↓\(info.behindCount)" : "")".trimmingCharacters(in: .whitespaces))
+                                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(.orange)
+                            }
                             Image(systemName: "chevron.down")
                                 .font(.system(size: 9, weight: .semibold))
                                 .foregroundStyle(.secondary)
@@ -171,18 +183,29 @@ struct MainContentView: View {
                     Button {
                         Task { await store.updateActiveRepository() }
                     } label: {
-                        Label("Update", systemImage: "arrow.down.circle")
+                        Label(repo.kind == .git ? "Pull" : "Update", systemImage: "arrow.down.circle")
                     }
-                    .help("更新当前仓库 (⌘U)")
+                    .help(repo.kind == .git ? "拉取远程更新 (⌘U)" : "更新当前仓库 (⌘U)")
                     .disabled(store.isBusy)
 
-                    Button {
-                        Task { await store.cleanupActiveRepository() }
-                    } label: {
-                        Label("Cleanup", systemImage: "wrench")
+                    if repo.kind == .git {
+                        Button {
+                            Task { await store.pushActiveRepository() }
+                        } label: {
+                            let ahead = store.activeRepoInfo?.aheadCount ?? 0
+                            Label(ahead > 0 ? "Push (\(ahead))" : "Push", systemImage: "arrow.up.circle")
+                        }
+                        .help("推送本地提交到远程 (⌘⇧P)")
+                        .disabled(store.isBusy)
+                    } else {
+                        Button {
+                            Task { await store.cleanupActiveRepository() }
+                        } label: {
+                            Label("Cleanup", systemImage: "wrench")
+                        }
+                        .help("执行 svn cleanup")
+                        .disabled(store.isBusy)
                     }
-                    .help("执行 svn cleanup")
-                    .disabled(store.isBusy)
 
                     Button {
                         Task { await store.refreshActiveRepository() }
@@ -266,17 +289,20 @@ struct MainContentView: View {
                     if let newId { store.selectRepository(newId) }
                 }
             )) {
-                Section("SVN 仓库 (\(store.bookmarks.count))") {
+                Section("仓库列表 (\(store.bookmarks.count))") {
                     ForEach(store.bookmarks) { repo in
                         HStack(spacing: 8) {
                             Image(systemName: "folder.fill")
-                                .foregroundStyle(Color.accentColor)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(repo.name)
-                                    .font(.system(size: 13, weight: .medium))
-                                    .lineLimit(1)
+                                .foregroundStyle(repo.kind == .git ? .orange : Color.accentColor)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 5) {
+                                    Text(repo.name)
+                                        .font(.system(size: 13, weight: .medium))
+                                        .lineLimit(1)
+                                    VCSKindBadge(kind: repo.kind)
+                                }
                                 if let info = store.repoInfos[repo.id] {
-                                    Text("r\(info.revision) · \(info.branchDisplayName)")
+                                    Text("\(info.revisionDisplay) · \(info.branchDisplayName)")
                                         .font(.system(size: 10.5))
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
@@ -296,9 +322,15 @@ struct MainContentView: View {
                         .padding(.vertical, 2)
                         .tag(repo.id)
                         .contextMenu {
-                            Button("Update") {
+                            Button(repo.kind == .git ? "Pull" : "Update") {
                                 store.selectRepository(repo.id)
                                 Task { await store.updateActiveRepository() }
+                            }
+                            if repo.kind == .git {
+                                Button("Push") {
+                                    store.selectRepository(repo.id)
+                                    Task { await store.pushActiveRepository() }
+                                }
                             }
                             Button("在 Finder 中显示") {
                                 store.openInFinder(path: repo.path)
@@ -341,7 +373,7 @@ struct MainContentView: View {
                     Image(systemName: "plus")
                 }
                 .buttonStyle(.borderless)
-                .help("添加本地 SVN 仓库 (⌘O)")
+                .help("添加本地 SVN 或 Git 仓库 (⌘O)")
 
                 Button {
                     store.showCheckoutSheet = true
@@ -349,7 +381,7 @@ struct MainContentView: View {
                     Image(systemName: "square.and.arrow.down")
                 }
                 .buttonStyle(.borderless)
-                .help("Checkout 远程仓库 (⌘⇧N)")
+                .help("Checkout / Clone 远程仓库 (⌘⇧N)")
 
                 Spacer()
 
@@ -445,7 +477,7 @@ struct MainContentView: View {
             Text("BunnySVN")
                 .font(.title2.bold())
 
-            Text("轻量原生 macOS SVN 客户端 · 多仓库管理 · 变更提交 · 双模式 Diff · 历史记录")
+            Text("轻量原生 macOS 版本管理工具 · 同屏管理 SVN & Git · 双模式 Diff · 历史记录")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
 
@@ -461,13 +493,13 @@ struct MainContentView: View {
                 Button {
                     store.showCheckoutSheet = true
                 } label: {
-                    Label("Checkout", systemImage: "square.and.arrow.down")
+                    Label("Checkout / Clone", systemImage: "square.and.arrow.down")
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.large)
             }
 
-            Text("也可直接将 SVN 文件夹拖入左侧边栏")
+            Text("支持直接将任意 SVN 或 Git 文件夹拖入左侧边栏")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
         }
@@ -482,7 +514,7 @@ private func pickAndAddRepository(store: AppStore) {
     panel.canChooseFiles = false
     panel.canChooseDirectories = true
     panel.allowsMultipleSelection = true
-    panel.message = "选择一个或多个本地 SVN 工作副本目录"
+    panel.message = "选择一个或多个本地 SVN / Git 仓库目录"
     if panel.runModal() == .OK {
         let urls = panel.urls
         Task {

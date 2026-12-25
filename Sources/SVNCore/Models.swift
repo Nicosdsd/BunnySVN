@@ -1,16 +1,49 @@
 import Foundation
 
+public enum VCSKind: String, Codable, Hashable, Sendable {
+    case svn
+    case git
+
+    public var badgeTitle: String {
+        switch self {
+        case .svn: return "SVN"
+        case .git: return "GIT"
+        }
+    }
+}
+
 public struct RepositoryBookmark: Identifiable, Codable, Hashable, Sendable {
     public let id: UUID
     public var name: String
     public var path: String
+    public var kind: VCSKind
     public var addedAt: Date
 
-    public init(id: UUID = UUID(), name: String? = nil, path: String, addedAt: Date = Date()) {
+    public init(
+        id: UUID = UUID(),
+        name: String? = nil,
+        path: String,
+        kind: VCSKind = .svn,
+        addedAt: Date = Date()
+    ) {
         self.id = id
         self.path = (path as NSString).standardizingPath
         self.name = name ?? URL(fileURLWithPath: self.path).lastPathComponent
+        self.kind = kind
         self.addedAt = addedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, path, kind, addedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        path = try c.decode(String.self, forKey: .path)
+        kind = try c.decodeIfPresent(VCSKind.self, forKey: .kind) ?? .svn
+        addedAt = try c.decode(Date.self, forKey: .addedAt)
     }
 }
 
@@ -50,7 +83,7 @@ public enum SVNFileStatusKind: String, CaseIterable, Sendable, Codable {
         case .modified: return "已修改"
         case .added: return "已新增"
         case .deleted: return "已删除"
-        case .replaced: return "已替换"
+        case .replaced: return "已重命名/替换"
         case .conflicted: return "冲突"
         case .unversioned: return "未纳入版本"
         case .missing: return "文件缺失"
@@ -126,38 +159,60 @@ public struct SVNStatusItem: Identifiable, Hashable, Sendable {
 }
 
 public struct SVNRepoInfo: Hashable, Sendable {
+    public let kind: VCSKind
     public let url: String
     public let relativeURL: String
     public let repositoryRoot: String
     public let workingCopyRoot: String
     public let revision: Int
+    public let commitHash: String
+    public let aheadCount: Int
+    public let behindCount: Int
     public let lastChangedRevision: Int
     public let lastChangedAuthor: String
     public let lastChangedDate: String
 
     public init(
+        kind: VCSKind = .svn,
         url: String,
         relativeURL: String,
         repositoryRoot: String,
         workingCopyRoot: String,
-        revision: Int,
-        lastChangedRevision: Int,
-        lastChangedAuthor: String,
-        lastChangedDate: String
+        revision: Int = 0,
+        commitHash: String = "",
+        aheadCount: Int = 0,
+        behindCount: Int = 0,
+        lastChangedRevision: Int = 0,
+        lastChangedAuthor: String = "",
+        lastChangedDate: String = ""
     ) {
+        self.kind = kind
         self.url = url
         self.relativeURL = relativeURL
         self.repositoryRoot = repositoryRoot
         self.workingCopyRoot = workingCopyRoot
         self.revision = revision
+        self.commitHash = commitHash
+        self.aheadCount = aheadCount
+        self.behindCount = behindCount
         self.lastChangedRevision = lastChangedRevision
         self.lastChangedAuthor = lastChangedAuthor
         self.lastChangedDate = lastChangedDate
     }
 
     public var branchDisplayName: String {
+        if kind == .git {
+            return relativeURL.isEmpty ? "HEAD" : relativeURL
+        }
         let clean = relativeURL.replacingOccurrences(of: "^/", with: "")
         return clean.isEmpty ? "root" : clean
+    }
+
+    public var revisionDisplay: String {
+        if kind == .git {
+            return commitHash.isEmpty ? "unborn" : commitHash
+        }
+        return "r\(revision)"
     }
 }
 
@@ -177,7 +232,9 @@ public struct SVNChangedPath: Identifiable, Hashable, Sendable {
 }
 
 public struct SVNLogEntry: Identifiable, Hashable, Sendable {
-    public var id: Int { revision }
+    public var id: String { commitID }
+    public let commitID: String
+    public let shortID: String
     public let revision: Int
     public let author: String
     public let date: Date?
@@ -193,7 +250,28 @@ public struct SVNLogEntry: Identifiable, Hashable, Sendable {
         message: String,
         changedPaths: [SVNChangedPath]
     ) {
+        self.commitID = "\(revision)"
+        self.shortID = "r\(revision)"
         self.revision = revision
+        self.author = author
+        self.date = date
+        self.rawDate = rawDate
+        self.message = message
+        self.changedPaths = changedPaths
+    }
+
+    public init(
+        commitID: String,
+        shortID: String,
+        author: String,
+        date: Date?,
+        rawDate: String,
+        message: String,
+        changedPaths: [SVNChangedPath]
+    ) {
+        self.commitID = commitID
+        self.shortID = shortID
+        self.revision = 0
         self.author = author
         self.date = date
         self.rawDate = rawDate
@@ -208,36 +286,6 @@ public struct SVNLogEntry: Identifiable, Hashable, Sendable {
     }
 }
 
-public struct SVNCommandLog: Identifiable, Hashable, Sendable {
-    public let id: UUID
-    public let timestamp: Date
-    public let workingDirectory: String
-    public let command: String
-    public let stdout: String
-    public let stderr: String
-    public let exitCode: Int32
-
-    public init(
-        id: UUID = UUID(),
-        timestamp: Date = Date(),
-        workingDirectory: String,
-        command: String,
-        stdout: String,
-        stderr: String,
-        exitCode: Int32
-    ) {
-        self.id = id
-        self.timestamp = timestamp
-        self.workingDirectory = workingDirectory
-        self.command = command
-        self.stdout = stdout
-        self.stderr = stderr
-        self.exitCode = exitCode
-    }
-
-    public var succeeded: Bool { exitCode == 0 }
-}
-
 public enum SVNConflictResolution: String, CaseIterable, Sendable {
     case working = "working"
     case mineFull = "mine-full"
@@ -247,8 +295,8 @@ public enum SVNConflictResolution: String, CaseIterable, Sendable {
     public var displayName: String {
         switch self {
         case .working: return "使用当前工作区版本 (working)"
-        case .mineFull: return "全部采用我的版本 (mine-full)"
-        case .theirsFull: return "全部采用服务器版本 (theirs-full)"
+        case .mineFull: return "全部采用我的版本 (ours / mine)"
+        case .theirsFull: return "全部采用远程版本 (theirs)"
         case .base: return "还原到基线版本 (base)"
         }
     }

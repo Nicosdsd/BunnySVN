@@ -37,11 +37,12 @@ struct PendingAuthRequest: Identifiable {
 final class AppStore {
     private static let bookmarksKey = "BunnySVN.bookmarks.v1"
     private static let svnPathKey = "BunnySVN.svnPath.v1"
+    private static let gitPathKey = "BunnySVN.gitPath.v1"
     private static let legacySuiteName = "com.emobunny.SwiftSVN"
     private static let legacyBookmarksKey = "SwiftSVN.bookmarks.v1"
-    private static let legacySVNPathKey = "SwiftSVN.svnPath.v1"
 
     let client: SVNClient
+    let gitClient: GitClient
 
     var bookmarks: [RepositoryBookmark] = []
     var selectedBookmarkID: UUID?
@@ -60,11 +61,12 @@ final class AppStore {
     var isLoadingDiff = false
     var fileSearchQuery = ""
     var commitMessage = ""
+    var autoPushAfterGitCommit = true
 
     // History tab
     var logEntries: [SVNLogEntry] = []
     var logSearchQuery = ""
-    var focusedLogRevision: Int?
+    var focusedLogID: String?
     var focusedLogChangedPath: String?
     var historyDiff: ParsedDiff = .empty
     var isLoadingHistoryDiff = false
@@ -83,6 +85,9 @@ final class AppStore {
 
     var svnPath: String
     var svnVersion: String = "检测中..."
+    var gitPath: String
+    var gitVersion: String = "检测中..."
+
     var showCheckoutSheet = false
     var showSettingsSheet = false
     var showSwitchBranchSheet = false
@@ -92,16 +97,21 @@ final class AppStore {
     private var toastTask: Task<Void, Never>?
 
     init() {
-        let savedPath = UserDefaults.standard.string(forKey: Self.svnPathKey)
-        let resolvedPath = savedPath ?? SVNClient.detectSVNExecutable() ?? "/usr/bin/svn"
-        self.svnPath = resolvedPath
-        self.client = SVNClient(svnPath: resolvedPath)
+        let savedSVN = UserDefaults.standard.string(forKey: Self.svnPathKey)
+        let resolvedSVN = savedSVN ?? SVNClient.detectSVNExecutable() ?? "/usr/bin/svn"
+        self.svnPath = resolvedSVN
+        self.client = SVNClient(svnPath: resolvedSVN)
+
+        let savedGit = UserDefaults.standard.string(forKey: Self.gitPathKey)
+        let resolvedGit = savedGit ?? GitClient.detectGitExecutable() ?? "/usr/bin/git"
+        self.gitPath = resolvedGit
+        self.gitClient = GitClient(gitPath: resolvedGit)
 
         loadBookmarks()
 
         Task { [weak self] in
             guard let self else { return }
-            await self.detectVersion()
+            await self.detectVersions()
             await self.refreshAllBadges()
             if self.selectedBookmarkID != nil {
                 await self.refreshActiveRepository()
@@ -119,6 +129,10 @@ final class AppStore {
         return repoInfos[id]
     }
 
+    var activeKind: VCSKind {
+        selectedBookmark?.kind ?? .svn
+    }
+
     var filteredStatusItems: [SVNStatusItem] {
         let query = fileSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return statusItems }
@@ -131,7 +145,7 @@ final class AppStore {
         return logEntries.filter { entry in
             entry.message.localizedCaseInsensitiveContains(query) ||
             entry.author.localizedCaseInsensitiveContains(query) ||
-            "r\(entry.revision)".localizedCaseInsensitiveContains(query) ||
+            entry.shortID.localizedCaseInsensitiveContains(query) ||
             entry.changedPaths.contains { $0.path.localizedCaseInsensitiveContains(query) }
         }
     }
@@ -145,7 +159,6 @@ final class AppStore {
             selectedBookmarkID = decoded.first?.id
             return
         }
-        // One-time migration from previous SwiftSVN defaults
         if let legacy = UserDefaults(suiteName: Self.legacySuiteName),
            let data = legacy.data(forKey: Self.legacyBookmarksKey),
            let decoded = try? JSONDecoder().decode([RepositoryBookmark].self, from: data) {
@@ -161,23 +174,37 @@ final class AppStore {
         }
     }
 
-    func updateSVNPath(_ newPath: String) {
-        let trimmed = newPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        svnPath = trimmed
-        UserDefaults.standard.set(trimmed, forKey: Self.svnPathKey)
+    func updateToolPaths(svn newSVNPath: String, git newGitPath: String) {
+        let trimmedSVN = newSVNPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedSVN.isEmpty {
+            svnPath = trimmedSVN
+            UserDefaults.standard.set(trimmedSVN, forKey: Self.svnPathKey)
+        }
+        let trimmedGit = newGitPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedGit.isEmpty {
+            gitPath = trimmedGit
+            UserDefaults.standard.set(trimmedGit, forKey: Self.gitPathKey)
+        }
         Task {
-            await client.setSVNPath(trimmed)
-            await detectVersion()
+            if !trimmedSVN.isEmpty { await client.setSVNPath(trimmedSVN) }
+            if !trimmedGit.isEmpty { await gitClient.setGitPath(trimmedGit) }
+            await detectVersions()
         }
     }
 
-    func detectVersion() async {
+    func detectVersions() async {
         do {
             let ver = try await client.version()
             svnVersion = "svn \(ver)"
         } catch {
             svnVersion = "未找到 svn"
+        }
+
+        do {
+            let ver = try await gitClient.version()
+            gitVersion = "git \(ver)"
+        } catch {
+            gitVersion = "未找到 git"
         }
     }
 
@@ -235,7 +262,59 @@ final class AppStore {
         }
     }
 
-    // MARK: - Repository Management
+    // MARK: - VCS Auto-Detection & Repository Management
+
+    private func detectRepository(at directoryPath: String) async throws -> (kind: VCSKind, info: SVNRepoInfo, root: String) {
+        let std = (directoryPath as NSString).standardizingPath
+        let fm = FileManager.default
+        let hasDirectGit = fm.fileExists(atPath: (std as NSString).appendingPathComponent(".git"))
+        let hasDirectSVN = fm.fileExists(atPath: (std as NSString).appendingPathComponent(".svn"))
+
+        if hasDirectGit && !hasDirectSVN {
+            let info = try await gitClient.info(at: std)
+            let rawRoot = info.workingCopyRoot.isEmpty ? std : info.workingCopyRoot
+            let root = (rawRoot as NSString).standardizingPath
+            return (.git, info, root)
+        }
+        if hasDirectSVN && !hasDirectGit {
+            let info = try await client.info(at: std)
+            let rawRoot = info.workingCopyRoot.isEmpty ? std : info.workingCopyRoot
+            let root = (rawRoot as NSString).standardizingPath
+            return (.svn, info, root)
+        }
+
+        // Probe both and prefer whichever working copy root is deeper (closer to `std`)
+        var gitCandidate: (SVNRepoInfo, String)?
+        var svnCandidate: (SVNRepoInfo, String)?
+        var svnUpgradeError: SVNError?
+
+        if let gInfo = try? await gitClient.info(at: std) {
+            let raw = gInfo.workingCopyRoot.isEmpty ? std : gInfo.workingCopyRoot
+            gitCandidate = (gInfo, (raw as NSString).standardizingPath)
+        }
+
+        do {
+            let sInfo = try await client.info(at: std)
+            let raw = sInfo.workingCopyRoot.isEmpty ? std : sInfo.workingCopyRoot
+            svnCandidate = (sInfo, (raw as NSString).standardizingPath)
+        } catch let err as SVNError where err.isUpgradeRequired {
+            svnUpgradeError = err
+        } catch {}
+
+        if let g = gitCandidate, let s = svnCandidate {
+            return g.1.count >= s.1.count ? (.git, g.0, g.1) : (.svn, s.0, s.1)
+        }
+        if let g = gitCandidate {
+            return (.git, g.0, g.1)
+        }
+        if let s = svnCandidate {
+            return (.svn, s.0, s.1)
+        }
+        if let upgradeErr = svnUpgradeError {
+            throw upgradeErr
+        }
+        throw SVNError.commandFailed(command: "detect", exitCode: 1, stderr: "目录既不是 Git 仓库也不是 SVN 工作副本：\(std)")
+    }
 
     func selectRepository(_ id: UUID) {
         guard selectedBookmarkID != id else { return }
@@ -247,7 +326,7 @@ final class AppStore {
         currentDiff = .empty
         logEntries = []
         logErrorMessage = nil
-        focusedLogRevision = nil
+        focusedLogID = nil
         focusedLogChangedPath = nil
         historyDiff = .empty
         logLimit = 80
@@ -259,23 +338,22 @@ final class AppStore {
     func addRepository(at rawPath: String) async {
         let path = (rawPath as NSString).standardizingPath
         do {
-            let info = try await client.info(at: path)
-            let wcRoot = info.workingCopyRoot.isEmpty ? path : info.workingCopyRoot
-            if let existing = bookmarks.first(where: { $0.path == wcRoot }) {
+            let detected = try await detectRepository(at: path)
+            if let existing = bookmarks.first(where: { $0.path == detected.root }) {
                 selectRepository(existing.id)
                 showToast("仓库已在列表中：\(existing.name)")
                 return
             }
-            let bookmark = RepositoryBookmark(path: wcRoot)
+            let bookmark = RepositoryBookmark(path: detected.root, kind: detected.kind)
             bookmarks.append(bookmark)
-            repoInfos[bookmark.id] = info
+            repoInfos[bookmark.id] = detected.info
             saveBookmarks()
             selectRepository(bookmark.id)
-            showToast("已添加仓库：\(bookmark.name)")
+            showToast("已添加 \(detected.kind.badgeTitle) 仓库：\(bookmark.name)")
         } catch let err as SVNError where err.isUpgradeRequired {
             pendingUpgradePath = path
         } catch {
-            errorMessage = "无法添加该目录（可能不是有效的 SVN 工作副本）：\n\(error.localizedDescription)"
+            errorMessage = "无法添加该目录（可能不是有效的 Git 或 SVN 仓库）：\n\(error.localizedDescription)"
         }
     }
 
@@ -305,6 +383,7 @@ final class AppStore {
                 Task { await refreshActiveRepository() }
             } else {
                 statusItems = []
+                switchedSubtrees = []
                 logEntries = []
                 currentDiff = .empty
                 historyDiff = .empty
@@ -312,45 +391,63 @@ final class AppStore {
         }
     }
 
-    func checkoutRepository(url: String, destinationPath: String) async -> Bool {
+    func checkoutOrCloneRepository(kind: VCSKind, url: String, destinationPath: String) async -> Bool {
         let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedDest = destinationPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedURL.isEmpty, !trimmedDest.isEmpty else {
-            errorMessage = "请填写仓库 URL 和本地检出路径"
+            errorMessage = "请填写仓库 URL 和本地目录"
             return false
         }
 
         isBusy = true
-        busyMessage = "正在 Checkout..."
+        busyMessage = kind == .git ? "正在 Git Clone..." : "正在 SVN Checkout..."
         defer { isBusy = false }
 
         do {
-            let creds = credentials(forRepoURL: trimmedURL)
-            _ = try await client.checkout(url: trimmedURL, to: trimmedDest, credentials: creds)
-            await addRepository(at: trimmedDest)
-            showToast("Checkout 完成")
-            return true
-        } catch let err as SVNError where err.isAuthenticationError {
+            switch kind {
+            case .git:
+                _ = try await gitClient.clone(url: trimmedURL, to: trimmedDest)
+                await addRepository(at: trimmedDest)
+                showToast("Git Clone 完成")
+                return true
+            case .svn:
+                let creds = credentials(forRepoURL: trimmedURL)
+                _ = try await client.checkout(url: trimmedURL, to: trimmedDest, credentials: creds)
+                await addRepository(at: trimmedDest)
+                showToast("SVN Checkout 完成")
+                return true
+            }
+        } catch let err as SVNError where err.isAuthenticationError && kind == .svn {
             requestAuth(forURL: trimmedURL, detail: "Checkout 需要服务器认证") { [weak self] in
-                _ = await self?.checkoutRepository(url: trimmedURL, destinationPath: trimmedDest)
+                _ = await self?.checkoutOrCloneRepository(kind: .svn, url: trimmedURL, destinationPath: trimmedDest)
             }
             return false
         } catch {
-            errorMessage = "Checkout 失败：\n\(error.localizedDescription)"
+            errorMessage = "\(kind == .git ? "Clone" : "Checkout") 失败：\n\(error.localizedDescription)"
             return false
         }
     }
 
-    // MARK: - Refresh (Local status decoupled from remote log!)
+    // MARK: - Refresh
 
     func refreshAllBadges() async {
         for bookmark in bookmarks {
             guard FileManager.default.fileExists(atPath: bookmark.path) else { continue }
-            if let rawItems = try? await client.status(at: bookmark.path) {
-                changeCounts[bookmark.id] = rawItems.filter { $0.effectiveStatus != .normal }.count
-            }
-            if let info = try? await client.info(at: bookmark.path) {
-                repoInfos[bookmark.id] = info
+            switch bookmark.kind {
+            case .svn:
+                if let rawItems = try? await client.status(at: bookmark.path) {
+                    changeCounts[bookmark.id] = rawItems.filter { $0.effectiveStatus != .normal }.count
+                }
+                if let info = try? await client.info(at: bookmark.path) {
+                    repoInfos[bookmark.id] = info
+                }
+            case .git:
+                if let items = try? await gitClient.status(at: bookmark.path) {
+                    changeCounts[bookmark.id] = items.count
+                }
+                if let info = try? await gitClient.info(at: bookmark.path) {
+                    repoInfos[bookmark.id] = info
+                }
             }
         }
     }
@@ -365,14 +462,27 @@ final class AppStore {
         isBusy = true
         busyMessage = "正在刷新 \(repo.name)..."
 
-        // 1. Local-only info & status (always succeeds offline / without auth)
         do {
-            async let infoTask = client.info(at: repo.path)
-            async let statusTask = client.status(at: repo.path)
-            let (info, rawItems) = try await (infoTask, statusTask)
+            let info: SVNRepoInfo
+            let items: [SVNStatusItem]
+            let switched: [String]
 
-            let items = rawItems.filter { $0.effectiveStatus != .normal }
-            let switched = rawItems.filter(\.isSwitched).map(\.path)
+            switch repo.kind {
+            case .svn:
+                async let infoTask = client.info(at: repo.path)
+                async let statusTask = client.status(at: repo.path)
+                let (sInfo, rawItems) = try await (infoTask, statusTask)
+                info = sInfo
+                items = rawItems.filter { $0.effectiveStatus != .normal }
+                switched = rawItems.filter(\.isSwitched).map(\.path)
+            case .git:
+                async let infoTask = gitClient.info(at: repo.path)
+                async let statusTask = gitClient.status(at: repo.path)
+                let (gInfo, gItems) = try await (infoTask, statusTask)
+                info = gInfo
+                items = gItems
+                switched = []
+            }
 
             repoInfos[repo.id] = info
             statusItems = items
@@ -402,9 +512,8 @@ final class AppStore {
 
         isBusy = false
 
-        // 2. If user is currently on History tab, refresh remote logs too
-        if activeTab == .history {
-            await refreshLogs(promptAuthOnFailure: true)
+        if activeTab == .history || repo.kind == .git {
+            await refreshLogs(promptAuthOnFailure: activeTab == .history)
         }
     }
 
@@ -415,21 +524,29 @@ final class AppStore {
         defer { isLoadingLogs = false }
 
         do {
-            let logs = try await client.log(
-                at: repo.path,
-                limit: logLimit,
-                credentials: credentialsForActiveRepo()
-            )
+            let logs: [SVNLogEntry]
+            switch repo.kind {
+            case .svn:
+                logs = try await client.log(
+                    at: repo.path,
+                    limit: logLimit,
+                    credentials: credentialsForActiveRepo()
+                )
+            case .git:
+                logs = try await gitClient.log(at: repo.path, limit: logLimit)
+            }
             logEntries = logs
 
-            if let focusedRev = focusedLogRevision, logs.contains(where: { $0.revision == focusedRev }) {
-                await loadHistoryDiff(revision: focusedRev, relativePath: focusedLogChangedPath)
+            if let focusedID = focusedLogID, logs.contains(where: { $0.id == focusedID }) {
+                await loadHistoryDiff(commitID: focusedID, relativePath: focusedLogChangedPath)
             } else if let firstLog = logs.first {
-                focusedLogRevision = firstLog.revision
+                focusedLogID = firstLog.id
                 focusedLogChangedPath = nil
-                await loadHistoryDiff(revision: firstLog.revision, relativePath: nil)
+                if activeTab == .history {
+                    await loadHistoryDiff(commitID: firstLog.id, relativePath: nil)
+                }
             }
-        } catch let err as SVNError where err.isAuthenticationError {
+        } catch let err as SVNError where err.isAuthenticationError && repo.kind == .svn {
             logErrorMessage = "需要登录 SVN 账号后才能查看提交历史"
             if promptAuthOnFailure, let url = activeRepoInfo?.url {
                 requestAuth(forURL: url, detail: "拉取提交历史需要认证") { [weak self] in
@@ -476,48 +593,71 @@ final class AppStore {
         }
 
         do {
-            let raw = try await client.diff(at: repo.path, filePath: relativePath)
+            let raw: String
+            switch repo.kind {
+            case .svn:
+                raw = try await client.diff(at: repo.path, filePath: relativePath)
+            case .git:
+                raw = try await gitClient.diff(at: repo.path, filePath: relativePath)
+            }
             currentDiff = DiffParser.parse(raw)
         } catch {
             currentDiff = .empty
         }
     }
 
-    func loadHistoryDiff(revision: Int, relativePath: String?) async {
+    func loadHistoryDiff(commitID: String, relativePath: String?) async {
         guard let repo = selectedBookmark else { return }
-        focusedLogRevision = revision
+        focusedLogID = commitID
         focusedLogChangedPath = relativePath
         isLoadingHistoryDiff = true
         defer { isLoadingHistoryDiff = false }
 
         do {
-            let raw = try await client.diffRevision(
-                at: repo.path,
-                revision: revision,
-                relativePath: relativePath,
-                credentials: credentialsForActiveRepo()
-            )
+            let raw: String
+            switch repo.kind {
+            case .svn:
+                let rev = Int(commitID) ?? 0
+                raw = try await client.diffRevision(
+                    at: repo.path,
+                    revision: rev,
+                    relativePath: relativePath,
+                    credentials: credentialsForActiveRepo()
+                )
+            case .git:
+                raw = try await gitClient.diffCommit(
+                    at: repo.path,
+                    commitID: commitID,
+                    relativePath: relativePath
+                )
+            }
             historyDiff = DiffParser.parse(raw)
         } catch {
             historyDiff = .empty
         }
     }
 
-    // MARK: - SVN Actions
+    // MARK: - VCS Actions (Unified SVN + Git)
 
     func updateActiveRepository() async {
         guard let repo = selectedBookmark else { return }
         isBusy = true
-        busyMessage = "正在 Update \(repo.name)..."
+        busyMessage = repo.kind == .git ? "正在 Pull \(repo.name)..." : "正在 Update \(repo.name)..."
         defer { isBusy = false }
 
         do {
-            let output = try await client.update(at: repo.path, credentials: credentialsForActiveRepo())
+            let output: String
+            switch repo.kind {
+            case .svn:
+                output = try await client.update(at: repo.path, credentials: credentialsForActiveRepo())
+            case .git:
+                output = try await gitClient.pull(at: repo.path)
+            }
             let summary = output.trimmingCharacters(in: .whitespacesAndNewlines)
                 .components(separatedBy: .newlines).last ?? "更新完成"
             showToast("\(repo.name): \(summary)")
             await refreshActiveRepository()
-        } catch let err as SVNError where err.isAuthenticationError {
+        } catch let err as SVNError where err.isAuthenticationError && repo.kind == .svn {
             if let url = activeRepoInfo?.url {
                 requestAuth(forURL: url, detail: "Update 需要服务器认证") { [weak self] in
                     await self?.updateActiveRepository()
@@ -526,7 +666,22 @@ final class AppStore {
                 errorMessage = err.localizedDescription
             }
         } catch {
-            errorMessage = "Update 失败：\n\(error.localizedDescription)"
+            errorMessage = "\(repo.kind == .git ? "Pull" : "Update") 失败：\n\(error.localizedDescription)"
+        }
+    }
+
+    func pushActiveRepository() async {
+        guard let repo = selectedBookmark, repo.kind == .git else { return }
+        isBusy = true
+        busyMessage = "正在 Push \(repo.name)..."
+        defer { isBusy = false }
+
+        do {
+            _ = try await gitClient.push(at: repo.path)
+            showToast("\(repo.name): Push 完成")
+            await refreshActiveRepository()
+        } catch {
+            errorMessage = "Push 失败：\n\(error.localizedDescription)"
         }
     }
 
@@ -539,9 +694,14 @@ final class AppStore {
         var succeeded = 0
         var failed: [String] = []
         for repo in bookmarks {
-            let creds = credentials(forRepoURL: repoInfos[repo.id]?.url)
             do {
-                _ = try await client.update(at: repo.path, credentials: creds)
+                switch repo.kind {
+                case .svn:
+                    let creds = credentials(forRepoURL: repoInfos[repo.id]?.url)
+                    _ = try await client.update(at: repo.path, credentials: creds)
+                case .git:
+                    _ = try await gitClient.pull(at: repo.path)
+                }
                 succeeded += 1
             } catch {
                 failed.append("\(repo.name): \(error.localizedDescription)")
@@ -576,31 +736,53 @@ final class AppStore {
         defer { isBusy = false }
 
         do {
-            let unversioned = selectedItems.filter { $0.effectiveStatus == .unversioned }.map(\.path)
-            if !unversioned.isEmpty {
-                _ = try await client.add(paths: unversioned, at: repo.path)
+            switch repo.kind {
+            case .svn:
+                let unversioned = selectedItems.filter { $0.effectiveStatus == .unversioned }.map(\.path)
+                if !unversioned.isEmpty {
+                    _ = try await client.add(paths: unversioned, at: repo.path)
+                }
+                let missing = selectedItems.filter { $0.effectiveStatus == .missing }.map(\.path)
+                if !missing.isEmpty {
+                    _ = try await client.delete(paths: missing, at: repo.path, force: true)
+                }
+                let output = try await client.commit(
+                    paths: selectedItems.map(\.path),
+                    message: msg,
+                    at: repo.path,
+                    credentials: credentialsForActiveRepo()
+                )
+                commitMessage = ""
+                checkedPaths.removeAll()
+                let summary = output.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .components(separatedBy: .newlines).last ?? "提交成功"
+                showToast(summary)
+                await refreshActiveRepository()
+
+            case .git:
+                _ = try await gitClient.commit(
+                    paths: selectedItems.map(\.path),
+                    message: msg,
+                    at: repo.path
+                )
+                commitMessage = ""
+                checkedPaths.removeAll()
+
+                if autoPushAfterGitCommit {
+                    busyMessage = "已提交，正在自动 Push..."
+                    do {
+                        _ = try await gitClient.push(at: repo.path)
+                        showToast("提交并 Push 成功")
+                    } catch {
+                        showToast("本地提交成功，但 Push 失败")
+                        errorMessage = "本地已提交成功，Push 失败：\n\(error.localizedDescription)"
+                    }
+                } else {
+                    showToast("Git 提交成功")
+                }
+                await refreshActiveRepository()
             }
-
-            let missing = selectedItems.filter { $0.effectiveStatus == .missing }.map(\.path)
-            if !missing.isEmpty {
-                _ = try await client.delete(paths: missing, at: repo.path, force: true)
-            }
-
-            let paths = selectedItems.map(\.path)
-            let output = try await client.commit(
-                paths: paths,
-                message: msg,
-                at: repo.path,
-                credentials: credentialsForActiveRepo()
-            )
-            commitMessage = ""
-            checkedPaths.removeAll()
-
-            let summary = output.trimmingCharacters(in: .whitespacesAndNewlines)
-                .components(separatedBy: .newlines).last ?? "提交成功"
-            showToast(summary)
-            await refreshActiveRepository()
-        } catch let err as SVNError where err.isAuthenticationError {
+        } catch let err as SVNError where err.isAuthenticationError && repo.kind == .svn {
             if let url = activeRepoInfo?.url {
                 requestAuth(forURL: url, detail: "提交变更需要服务器认证") { [weak self] in
                     await self?.commitSelected()
@@ -620,7 +802,12 @@ final class AppStore {
         defer { isBusy = false }
 
         do {
-            _ = try await client.add(paths: paths, at: repo.path)
+            switch repo.kind {
+            case .svn:
+                _ = try await client.add(paths: paths, at: repo.path)
+            case .git:
+                _ = try await gitClient.run(["add", "--"] + paths, in: repo.path)
+            }
             showToast("已将 \(paths.count) 项加入版本控制")
             await refreshActiveRepository()
         } catch {
@@ -640,7 +827,12 @@ final class AppStore {
 
         do {
             if !versioned.isEmpty {
-                _ = try await client.revert(paths: versioned, at: repo.path)
+                switch repo.kind {
+                case .svn:
+                    _ = try await client.revert(paths: versioned, at: repo.path)
+                case .git:
+                    _ = try await gitClient.revert(paths: versioned, at: repo.path)
+                }
             }
             for rel in unversioned {
                 let fullURL = URL(fileURLWithPath: (repo.path as NSString).appendingPathComponent(rel))
@@ -656,11 +848,16 @@ final class AppStore {
     func ignoreItem(_ item: SVNStatusItem) async {
         guard let repo = selectedBookmark else { return }
         isBusy = true
-        busyMessage = "正在添加到 svn:ignore..."
+        busyMessage = "正在添加忽略规则..."
         defer { isBusy = false }
 
         do {
-            try await client.addToIgnore(pattern: item.fileName, directory: item.directoryPath, at: repo.path)
+            switch repo.kind {
+            case .svn:
+                try await client.addToIgnore(pattern: item.fileName, directory: item.directoryPath, at: repo.path)
+            case .git:
+                try await gitClient.addToGitignore(pattern: item.path, at: repo.path)
+            }
             showToast("已忽略 \(item.fileName)")
             await refreshActiveRepository()
         } catch {
@@ -675,7 +872,12 @@ final class AppStore {
         defer { isBusy = false }
 
         do {
-            _ = try await client.resolve(paths: paths, accept: accept, at: repo.path)
+            switch repo.kind {
+            case .svn:
+                _ = try await client.resolve(paths: paths, accept: accept, at: repo.path)
+            case .git:
+                try await gitClient.resolve(paths: paths, accept: accept, at: repo.path)
+            }
             showToast("已解决 \(paths.count) 项冲突")
             await refreshActiveRepository()
         } catch {
@@ -684,7 +886,7 @@ final class AppStore {
     }
 
     func cleanupActiveRepository() async {
-        guard let repo = selectedBookmark else { return }
+        guard let repo = selectedBookmark, repo.kind == .svn else { return }
         isBusy = true
         busyMessage = "正在执行 Cleanup..."
         defer { isBusy = false }
@@ -698,44 +900,55 @@ final class AppStore {
         }
     }
 
+    // MARK: - Branches (SVN & Git)
+
     func loadAvailableBranches() async {
         guard let repo = selectedBookmark, let info = activeRepoInfo else { return }
-        let root = info.repositoryRoot.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard !root.isEmpty else { return }
-
         isLoadingBranches = true
         defer { isLoadingBranches = false }
 
-        let creds = credentialsForActiveRepo()
-        var results: [String] = []
+        switch repo.kind {
+        case .git:
+            do {
+                availableBranches = try await gitClient.listBranches(at: repo.path)
+            } catch {
+                availableBranches = []
+            }
 
-        do {
-            let rootItems = try await client.listDirectory(url: root, at: repo.path, credentials: creds)
-            if rootItems.contains("trunk") {
-                results.append("\(root)/trunk")
+        case .svn:
+            let root = info.repositoryRoot.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard !root.isEmpty else { return }
+
+            let creds = credentialsForActiveRepo()
+            var results: [String] = []
+            do {
+                let rootItems = try await client.listDirectory(url: root, at: repo.path, credentials: creds)
+                if rootItems.contains("trunk") {
+                    results.append("\(root)/trunk")
+                }
+                if rootItems.contains("branches") {
+                    let branches = try await client.listDirectory(url: "\(root)/branches", at: repo.path, credentials: creds)
+                    results.append(contentsOf: branches.map { "\(root)/branches/\($0)" })
+                }
+                if rootItems.contains("tags") {
+                    let tags = try await client.listDirectory(url: "\(root)/tags", at: repo.path, credentials: creds)
+                    results.append(contentsOf: tags.map { "\(root)/tags/\($0)" })
+                }
+                availableBranches = results
+            } catch let err as SVNError where err.isAuthenticationError {
+                showSwitchBranchSheet = false
+                requestAuth(forURL: info.url, detail: "获取分支列表需要服务器认证") { [weak self] in
+                    self?.showSwitchBranchSheet = true
+                    await self?.loadAvailableBranches()
+                }
+            } catch {
+                availableBranches = []
             }
-            if rootItems.contains("branches") {
-                let branches = try await client.listDirectory(url: "\(root)/branches", at: repo.path, credentials: creds)
-                results.append(contentsOf: branches.map { "\(root)/branches/\($0)" })
-            }
-            if rootItems.contains("tags") {
-                let tags = try await client.listDirectory(url: "\(root)/tags", at: repo.path, credentials: creds)
-                results.append(contentsOf: tags.map { "\(root)/tags/\($0)" })
-            }
-            availableBranches = results
-        } catch let err as SVNError where err.isAuthenticationError {
-            showSwitchBranchSheet = false
-            requestAuth(forURL: info.url, detail: "获取分支列表需要服务器认证") { [weak self] in
-                self?.showSwitchBranchSheet = true
-                await self?.loadAvailableBranches()
-            }
-        } catch {
-            availableBranches = []
         }
     }
 
     func syncSwitchedSubtrees() async {
-        guard let repo = selectedBookmark, let info = activeRepoInfo else { return }
+        guard let repo = selectedBookmark, repo.kind == .svn, let info = activeRepoInfo else { return }
         let subtrees = switchedSubtrees
         guard !subtrees.isEmpty else { return }
 
@@ -767,10 +980,9 @@ final class AppStore {
         }
     }
 
-    func switchBranch(to targetURL: String, ignoreAncestry: Bool) async -> Bool {
+    func switchBranch(to target: String, ignoreAncestry: Bool) async -> Bool {
         guard let repo = selectedBookmark else { return false }
-        let trimmed = targetURL.trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
 
         isBusy = true
@@ -778,33 +990,41 @@ final class AppStore {
         defer { isBusy = false }
 
         do {
-            let creds = credentialsForActiveRepo()
-            _ = try await client.switchBranch(
-                to: trimmed,
-                at: repo.path,
-                ignoreAncestry: ignoreAncestry,
-                credentials: creds
-            )
+            switch repo.kind {
+            case .git:
+                _ = try await gitClient.switchBranch(to: trimmed, at: repo.path)
+                logEntries = []
+                showToast("已切换到分支 \(trimmed)")
+                await refreshActiveRepository()
+                return true
 
-            // Automatically synchronize any switched subtrees (e.g. Client) so the whole repo stays in sync
-            let postStatus = (try? await client.status(at: repo.path)) ?? []
-            let remainingSwitched = postStatus.filter(\.isSwitched).map(\.path)
-            for subpath in remainingSwitched {
-                busyMessage = "正在同步子目录 \(subpath)..."
+            case .svn:
+                let cleanURL = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                let creds = credentialsForActiveRepo()
                 _ = try await client.switchBranch(
-                    to: "\(trimmed)/\(subpath)",
+                    to: cleanURL,
                     at: repo.path,
-                    subpath: subpath,
-                    ignoreAncestry: true,
+                    ignoreAncestry: ignoreAncestry,
                     credentials: creds
                 )
+                let postStatus = (try? await client.status(at: repo.path)) ?? []
+                let remainingSwitched = postStatus.filter(\.isSwitched).map(\.path)
+                for subpath in remainingSwitched {
+                    busyMessage = "正在同步子目录 \(subpath)..."
+                    _ = try await client.switchBranch(
+                        to: "\(cleanURL)/\(subpath)",
+                        at: repo.path,
+                        subpath: subpath,
+                        ignoreAncestry: true,
+                        credentials: creds
+                    )
+                }
+                logEntries = []
+                showToast(remainingSwitched.isEmpty ? "分支切换成功" : "分支切换成功（已同步 \(remainingSwitched.joined(separator: ", "))）")
+                await refreshActiveRepository()
+                return true
             }
-
-            logEntries = []
-            showToast(remainingSwitched.isEmpty ? "分支切换成功" : "分支切换成功（已同步 \(remainingSwitched.joined(separator: ", "))）")
-            await refreshActiveRepository()
-            return true
-        } catch let err as SVNError where err.isAuthenticationError {
+        } catch let err as SVNError where err.isAuthenticationError && repo.kind == .svn {
             if let url = activeRepoInfo?.url {
                 requestAuth(forURL: url, detail: "切换分支需要服务器认证") { [weak self] in
                     _ = await self?.switchBranch(to: trimmed, ignoreAncestry: ignoreAncestry)
@@ -813,6 +1033,27 @@ final class AppStore {
             return false
         } catch {
             errorMessage = "切换分支失败：\n\(error.localizedDescription)"
+            return false
+        }
+    }
+
+    func createGitBranch(name: String) async -> Bool {
+        guard let repo = selectedBookmark, repo.kind == .git else { return false }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+
+        isBusy = true
+        busyMessage = "正在创建并切换分支 \(trimmed)..."
+        defer { isBusy = false }
+
+        do {
+            _ = try await gitClient.createBranch(name: trimmed, at: repo.path)
+            logEntries = []
+            showToast("已创建并切换到分支 \(trimmed)")
+            await refreshActiveRepository()
+            return true
+        } catch {
+            errorMessage = "创建分支失败：\n\(error.localizedDescription)"
             return false
         }
     }
@@ -843,7 +1084,7 @@ final class AppStore {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
     }
 
-    // MARK: - Finder Right-Click Services
+    // MARK: - Finder Right-Click Services / Extension
 
     private func ensureRepositoryForFinder(path: String) async -> (repo: RepositoryBookmark, relativePath: String?)? {
         var isDir: ObjCBool = false
@@ -855,17 +1096,14 @@ final class AppStore {
 
         let probeDir = isDir.boolValue ? path : (path as NSString).deletingLastPathComponent
         do {
-            let info = try await client.info(at: probeDir)
-            let rawRoot = info.workingCopyRoot.isEmpty ? probeDir : info.workingCopyRoot
-            let wcRoot = (rawRoot as NSString).standardizingPath
-
+            let detected = try await detectRepository(at: probeDir)
             let bookmark: RepositoryBookmark
-            if let existing = bookmarks.first(where: { $0.path == wcRoot }) {
+            if let existing = bookmarks.first(where: { $0.path == detected.root }) {
                 bookmark = existing
             } else {
-                let created = RepositoryBookmark(path: wcRoot)
+                let created = RepositoryBookmark(path: detected.root, kind: detected.kind)
                 bookmarks.append(created)
-                repoInfos[created.id] = info
+                repoInfos[created.id] = detected.info
                 saveBookmarks()
                 bookmark = created
             }
@@ -874,10 +1112,10 @@ final class AppStore {
             await refreshActiveRepository()
 
             let standardized = (path as NSString).standardizingPath
-            if standardized == wcRoot {
+            if standardized == detected.root {
                 return (bookmark, nil)
             }
-            let prefix = wcRoot.hasSuffix("/") ? wcRoot : wcRoot + "/"
+            let prefix = detected.root.hasSuffix("/") ? detected.root : detected.root + "/"
             if standardized.hasPrefix(prefix) {
                 return (bookmark, String(standardized.dropFirst(prefix.count)))
             }
@@ -886,7 +1124,7 @@ final class AppStore {
             pendingUpgradePath = probeDir
             return nil
         } catch {
-            errorMessage = "所选路径不在有效的 SVN 工作副本内：\n\(path)"
+            errorMessage = "所选路径不在有效的 Git 或 SVN 仓库内：\n\(path)"
             return nil
         }
     }
@@ -986,8 +1224,12 @@ final class AppStore {
 
     func handleFinderCleanup(paths: [String]) async {
         guard let first = paths.first,
-              await ensureRepositoryForFinder(path: first) != nil else { return }
-        await cleanupActiveRepository()
+              let resolved = await ensureRepositoryForFinder(path: first) else { return }
+        if resolved.repo.kind == .svn {
+            await cleanupActiveRepository()
+        } else {
+            await pushActiveRepository()
+        }
     }
 
     func handleActionURL(_ url: URL) async {
