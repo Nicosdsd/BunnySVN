@@ -12,8 +12,11 @@ public struct SVNCredentials: Sendable, Hashable {
 }
 
 public enum KeychainCredentialStore {
-    private static let service = "com.bunnylab.BunnySVN.credentials"
-    private static let legacyService = "com.emobunny.SwiftSVN.credentials"
+    private static let service = "com.bunnylab.BunnyTree.credentials"
+    private static let legacyServices = [
+        "com.bunnylab.BunnySVN.credentials",
+        "com.emobunny.SwiftSVN.credentials"
+    ]
 
     public static func hostKey(from repoURL: String) -> String {
         guard let url = URL(string: repoURL), let host = url.host else {
@@ -54,7 +57,12 @@ public enum KeychainCredentialStore {
         if let current = load(forKey: key, service: service) {
             return current
         }
-        return load(forKey: key, service: legacyService)
+        for legacy in legacyServices {
+            if let found = load(forKey: key, service: legacy) {
+                return found
+            }
+        }
+        return nil
     }
 
     private static func load(forKey key: String, service: String) -> SVNCredentials? {

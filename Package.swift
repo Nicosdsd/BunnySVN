@@ -2,12 +2,12 @@
 import PackageDescription
 
 let package = Package(
-    name: "BunnySVN",
+    name: "BunnyTree",
     platforms: [
         .macOS(.v14)
     ],
     products: [
-        .executable(name: "BunnySVN", targets: ["BunnySVN"]),
+        .executable(name: "BunnyTree", targets: ["BunnyTree"]),
         .library(name: "SVNCore", targets: ["SVNCore"])
     ],
     targets: [
@@ -16,9 +16,9 @@ let package = Package(
             path: "Sources/SVNCore"
         ),
         .executableTarget(
-            name: "BunnySVN",
+            name: "BunnyTree",
             dependencies: ["SVNCore"],
-            path: "Sources/BunnySVN"
+            path: "Sources/BunnyTree"
         ),
         .testTarget(
             name: "SVNCoreTests",

@@ -242,7 +242,7 @@ struct SettingsSheet: View {
                     Text("Finder 右键菜单扩展")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
-                    Text("启用后可在访达右键直接显示 BunnySVN 菜单（同时支持 SVN & Git）")
+                    Text("启用后可在访达右键直接显示 BunnyTree 菜单（同时支持 SVN & Git）")
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }
@@ -250,7 +250,7 @@ struct SettingsSheet: View {
                 Button("一键启用") {
                     let proc = Process()
                     proc.executableURL = URL(fileURLWithPath: "/usr/bin/pluginkit")
-                    proc.arguments = ["-e", "use", "-i", "com.bunnylab.BunnySVN.FinderSync"]
+                    proc.arguments = ["-e", "use", "-i", "com.bunnylab.BunnyTree.FinderSync"]
                     try? proc.run()
                     proc.waitUntilExit()
                     store.showToast("已请求启用 Finder 右键扩展")

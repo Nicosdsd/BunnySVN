@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
-APP_NAME="BunnySVN"
+APP_NAME="BunnyTree"
 VERSION="1.0.0"
 BUILD_DIR="$ROOT_DIR/build"
 APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
@@ -10,7 +10,7 @@ CONTENTS_DIR="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
 PLUGINS_DIR="$CONTENTS_DIR/PlugIns"
-EXT_NAME="BunnySVNFinderSync"
+EXT_NAME="BunnyTreeFinderSync"
 EXT_BUNDLE="$PLUGINS_DIR/$EXT_NAME.appex"
 EXT_CONTENTS="$EXT_BUNDLE/Contents"
 EXT_MACOS="$EXT_CONTENTS/MacOS"
@@ -99,11 +99,11 @@ cat > "$EXT_CONTENTS/Info.plist" << EOF
     <key>CFBundleDevelopmentRegion</key>
     <string>zh_CN</string>
     <key>CFBundleDisplayName</key>
-    <string>BunnySVN Finder 扩展</string>
+    <string>BunnyTree Finder 扩展</string>
     <key>CFBundleExecutable</key>
     <string>${EXT_NAME}</string>
     <key>CFBundleIdentifier</key>
-    <string>com.bunnylab.BunnySVN.FinderSync</string>
+    <string>com.bunnylab.BunnyTree.FinderSync</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
@@ -140,17 +140,17 @@ cat > "$CONTENTS_DIR/Info.plist" << EOF
     <key>CFBundleDevelopmentRegion</key>
     <string>zh_CN</string>
     <key>CFBundleExecutable</key>
-    <string>BunnySVN</string>
+    <string>BunnyTree</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
-    <string>com.bunnylab.BunnySVN</string>
+    <string>com.bunnylab.BunnyTree</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>BunnySVN</string>
+    <string>BunnyTree</string>
     <key>CFBundleDisplayName</key>
-    <string>BunnySVN</string>
+    <string>BunnyTree</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -167,9 +167,10 @@ cat > "$CONTENTS_DIR/Info.plist" << EOF
     <array>
         <dict>
             <key>CFBundleURLName</key>
-            <string>com.bunnylab.BunnySVN</string>
+            <string>com.bunnylab.BunnyTree</string>
             <key>CFBundleURLSchemes</key>
             <array>
+                <string>bunnytree</string>
                 <string>bunnysvn</string>
             </array>
         </dict>
@@ -212,10 +213,11 @@ cat > "$DMG_STAGING/点我一键安装.command" << 'EOF'
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-SRC_APP="$SCRIPT_DIR/BunnySVN.app"
-DEST_APP="/Applications/BunnySVN.app"
+SRC_APP="$SCRIPT_DIR/BunnyTree.app"
+DEST_APP="/Applications/BunnyTree.app"
 
-echo "🐰 正在安装 / 更新 BunnySVN 到 /Applications..."
+echo "🐰 正在安装 / 更新 BunnyTree 到 /Applications..."
+osascript -e 'tell application "BunnyTree" to quit' >/dev/null 2>&1 || true
 osascript -e 'tell application "BunnySVN" to quit' >/dev/null 2>&1 || true
 sleep 0.5
 
@@ -228,41 +230,30 @@ else
   sudo ditto "$SRC_APP" "$DEST_APP"
 fi
 
-# 启用访达（Finder）一级右键菜单扩展
-EXT_PATH="$DEST_APP/Contents/PlugIns/BunnySVNFinderSync.appex"
+# 停用旧版 BunnySVN 扩展，启用 BunnyTree Finder 一级右键扩展
+pluginkit -e ignore -i com.bunnylab.BunnySVN.FinderSync >/dev/null 2>&1 || true
+EXT_PATH="$DEST_APP/Contents/PlugIns/BunnyTreeFinderSync.appex"
 if [[ -d "$EXT_PATH" ]]; then
   echo "🔌 正在启用访达（Finder）一级右键菜单..."
   pluginkit -a "$EXT_PATH" >/dev/null 2>&1 || true
-  pluginkit -e use -i com.bunnylab.BunnySVN.FinderSync >/dev/null 2>&1 || true
-fi
-
-if ! command -v svn >/dev/null 2>&1 && [[ ! -x "/opt/homebrew/bin/svn" ]] && [[ ! -x "/usr/local/bin/svn" ]] && [[ ! -x "$HOME/.local/bin/svn" ]]; then
-  echo ""
-  echo "⚠️  未检测到 svn 命令行工具，请运行以下命令安装："
-  echo "    brew install subversion"
+  pluginkit -e use -i com.bunnylab.BunnyTree.FinderSync >/dev/null 2>&1 || true
 fi
 
 echo ""
-echo "✅ BunnySVN 安装完成！正在启动..."
+echo "✅ BunnyTree 安装完成！正在启动..."
 open "$DEST_APP"
 EOF
 chmod +x "$DMG_STAGING/点我一键安装.command"
 
 cat > "$DMG_STAGING/安装与更新说明.txt" << 'EOF'
-BunnySVN 安装与更新说明
+BunnyTree 安装与更新说明
 ========================
 
-方式一（推荐）：
-  右键点击「点我一键安装.command」→ 选择「打开」→ 弹窗中点「打开」
-  会自动安装/覆盖更新到 Applications、启用 Finder 右键菜单并启动。
+推荐一键命令行安装（无系统拦截弹窗）：
+  curl -fsSL https://github.com/Nicosdsd/BunnyTree/releases/latest/download/install.sh | bash
 
-方式二（手动拖放）：
-  将 BunnySVN.app 拖入 Applications（覆盖更新点「替换」）。
-  若首次打开提示无法验证开发者，前往「系统设置 → 隐私与安全性」底部点「仍要打开」。
-
-依赖说明：
-  需要本机已安装 svn 命令行工具。如未安装，可在终端运行：
-  brew install subversion
+或使用本 DMG：
+  将 BunnyTree.app 拖入 Applications 文件夹即可。
 EOF
 
 hdiutil create \

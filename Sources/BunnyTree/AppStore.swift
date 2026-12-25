@@ -35,11 +35,13 @@ struct PendingAuthRequest: Identifiable {
 @MainActor
 @Observable
 final class AppStore {
-    private static let bookmarksKey = "BunnySVN.bookmarks.v1"
-    private static let svnPathKey = "BunnySVN.svnPath.v1"
-    private static let gitPathKey = "BunnySVN.gitPath.v1"
-    private static let legacySuiteName = "com.emobunny.SwiftSVN"
-    private static let legacyBookmarksKey = "SwiftSVN.bookmarks.v1"
+    private static let bookmarksKey = "BunnyTree.bookmarks.v1"
+    private static let svnPathKey = "BunnyTree.svnPath.v1"
+    private static let gitPathKey = "BunnyTree.gitPath.v1"
+    private static let legacyMigrations: [(suite: String, key: String)] = [
+        ("com.bunnylab.BunnySVN", "BunnySVN.bookmarks.v1"),
+        ("com.emobunny.SwiftSVN", "SwiftSVN.bookmarks.v1")
+    ]
 
     let client: SVNClient
     let gitClient: GitClient
@@ -159,12 +161,15 @@ final class AppStore {
             selectedBookmarkID = decoded.first?.id
             return
         }
-        if let legacy = UserDefaults(suiteName: Self.legacySuiteName),
-           let data = legacy.data(forKey: Self.legacyBookmarksKey),
-           let decoded = try? JSONDecoder().decode([RepositoryBookmark].self, from: data) {
-            bookmarks = decoded
-            selectedBookmarkID = decoded.first?.id
-            saveBookmarks()
+        for migration in Self.legacyMigrations {
+            if let legacy = UserDefaults(suiteName: migration.suite),
+               let data = legacy.data(forKey: migration.key),
+               let decoded = try? JSONDecoder().decode([RepositoryBookmark].self, from: data) {
+                bookmarks = decoded
+                selectedBookmarkID = decoded.first?.id
+                saveBookmarks()
+                return
+            }
         }
     }
 
@@ -1233,7 +1238,7 @@ final class AppStore {
     }
 
     func handleActionURL(_ url: URL) async {
-        guard url.scheme == "bunnysvn",
+        guard (url.scheme == "bunnytree" || url.scheme == "bunnysvn"),
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
         let items = components.queryItems ?? []
         let cmd = items.first(where: { $0.name == "cmd" })?.value ?? "open"

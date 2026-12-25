@@ -17,7 +17,7 @@ class FinderSync: FIFinderSync {
         }
 
         let rootMenu = NSMenu(title: "")
-        let bunnyItem = NSMenuItem(title: "BunnySVN", action: nil, keyEquivalent: "")
+        let bunnyItem = NSMenuItem(title: "BunnyTree", action: nil, keyEquivalent: "")
 
         if let iconURL = Bundle.main.url(forResource: "MenuIcon", withExtension: "png"),
            let icon = NSImage(contentsOf: iconURL) {
@@ -25,7 +25,7 @@ class FinderSync: FIFinderSync {
             bunnyItem.image = icon
         }
 
-        let submenu = NSMenu(title: "BunnySVN")
+        let submenu = NSMenu(title: "BunnyTree")
 
         let actions: [(String, Selector, String)] = [
             ("Update / Pull (更新)", #selector(actionUpdate(_:)), "arrow.down.circle"),
@@ -71,7 +71,7 @@ class FinderSync: FIFinderSync {
         guard !paths.isEmpty else { return }
 
         var components = URLComponents()
-        components.scheme = "bunnysvn"
+        components.scheme = "bunnytree"
         components.host = "action"
         var items = [URLQueryItem(name: "cmd", value: command)]
         for path in paths {

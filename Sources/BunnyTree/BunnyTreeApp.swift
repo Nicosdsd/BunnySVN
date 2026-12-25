@@ -4,12 +4,12 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 @main
-struct BunnySVNApp: App {
+struct BunnyTreeApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @State private var store = AppStore()
 
     var body: some Scene {
-        WindowGroup("BunnySVN") {
+        WindowGroup("BunnyTree") {
             MainContentView(store: store)
                 .frame(minWidth: 920, minHeight: 600)
                 .onAppear {
@@ -111,7 +111,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func handleIncomingURLs(_ urls: [URL]) {
         guard let store else { return }
         for url in urls {
-            if url.scheme == "bunnysvn" {
+            if url.scheme == "bunnytree" || url.scheme == "bunnysvn" {
                 Task { await store.handleActionURL(url) }
             } else if url.isFileURL {
                 Task { await store.handleFinderOpen(paths: [url.path]) }
@@ -474,7 +474,7 @@ struct MainContentView: View {
                 .font(.system(size: 44))
                 .foregroundStyle(Color.accentColor)
 
-            Text("BunnySVN")
+            Text("BunnyTree")
                 .font(.title2.bold())
 
             Text("轻量原生 macOS 版本管理工具 · 同屏管理 SVN & Git · 双模式 Diff · 历史记录")
