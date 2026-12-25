@@ -7,7 +7,7 @@
 打开终端粘贴下面这一行命令即可自动安装或覆盖更新（自动装进 `/Applications` 并启用 Finder 一级右键菜单，无 Gatekeeper 拦截弹窗）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Nicosdsd/BunnySVN/main/install.sh | bash
+curl -fsSL https://github.com/Nicosdsd/BunnySVN/releases/latest/download/install.sh | bash
 ```
 
 ## 核心功能
