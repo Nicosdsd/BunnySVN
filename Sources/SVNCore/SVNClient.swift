@@ -199,9 +199,18 @@ public actor SVNClient {
         credentials: SVNCredentials? = nil
     ) async throws -> String {
         guard !paths.isEmpty else { return "" }
-        var args = ["commit", "--non-interactive"]
+
+        // Write UTF-8 commit message to a temp file and pass `--encoding UTF-8 -F`
+        // so non-ASCII (e.g. Chinese) log messages work even on conda/micromamba svn builds
+        // where argv locale conversion fails with E000022.
+        let msgFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("bunnysvn-msg-\(UUID().uuidString).txt")
+        try message.write(to: msgFile, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: msgFile) }
+
+        var args = ["commit", "--non-interactive", "--encoding", "UTF-8"]
         args.append(contentsOf: authArgs(for: credentials))
-        args.append(contentsOf: ["-m", message])
+        args.append(contentsOf: ["-F", msgFile.path])
         args.append(contentsOf: paths)
         let res = try await run(args, in: workingCopyPath)
         return res.stdout
